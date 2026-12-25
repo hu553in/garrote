@@ -76,7 +76,8 @@ static int push_port_dedup(MacSnapshot *snap, GarroteMacPort port) {
     }
     if (snap->port_len == snap->port_cap) {
         size_t next = snap->port_cap == 0 ? 64 : snap->port_cap * 2;
-        GarroteMacPort *grown = (GarroteMacPort *)realloc(snap->ports, next * sizeof(GarroteMacPort));
+        GarroteMacPort *grown =
+            (GarroteMacPort *)realloc(snap->ports, next * sizeof(GarroteMacPort));
         if (!grown) {
             return 0;
         }
@@ -108,7 +109,8 @@ static char *read_name(pid_t pid, const struct proc_bsdinfo *bsd, size_t *out_le
     char pathbuf[PROC_PIDPATHINFO_MAXSIZE];
     int plen = proc_pidpath(pid, pathbuf, sizeof(pathbuf));
     if (plen > 0) {
-        size_t slen = bounded_strlen(pathbuf, (size_t)plen < sizeof(pathbuf) ? (size_t)plen : sizeof(pathbuf));
+        size_t slen = bounded_strlen(pathbuf, (size_t)plen < sizeof(pathbuf) ? (size_t)plen
+                                                                             : sizeof(pathbuf));
         const char *slash = NULL;
         for (size_t i = slen; i > 0; i--) {
             if (pathbuf[i - 1] == '/') {
@@ -134,29 +136,24 @@ static char *read_name(pid_t pid, const struct proc_bsdinfo *bsd, size_t *out_le
 }
 
 static size_t query_argmax(void) {
-    int mib[2] = { CTL_KERN, KERN_ARGMAX };
+    int mib[2] = {CTL_KERN, KERN_ARGMAX};
     int argmax = 0;
     size_t len = sizeof(argmax);
     if (sysctl(mib, 2, &argmax, &len, NULL, 0) == 0 && argmax > 0) {
         size_t val = (size_t)argmax;
-        if (val > 4u * 1024u * 1024u) {
-            val = 4u * 1024u * 1024u;
+        size_t max_argmax = (size_t)4 * 1024 * 1024;
+        if (val > max_argmax) {
+            val = max_argmax;
         }
         return val;
     }
     return 262144u;
 }
 
-static char *read_cmdline(
-    pid_t pid,
-    const struct proc_bsdinfo *bsd,
-    size_t max_cap,
-    char **scratch,
-    size_t *scratch_cap,
-    size_t *out_len
-) {
+static char *read_cmdline(pid_t pid, const struct proc_bsdinfo *bsd, size_t max_cap, char **scratch,
+                          size_t *scratch_cap, size_t *out_len) {
     *out_len = 0;
-    int mib[3] = { CTL_KERN, KERN_PROCARGS2, pid };
+    int mib[3] = {CTL_KERN, KERN_PROCARGS2, pid};
     if (*scratch_cap == 0) {
         size_t init_cap = max_cap < 65536u ? max_cap : 65536u;
         *scratch = (char *)malloc(init_cap);
@@ -254,14 +251,8 @@ static char *read_cmdline(
     return out;
 }
 
-static void scan_pid_ports(
-    MacSnapshot *snap,
-    pid_t pid,
-    uint32_t uid,
-    int32_t all_states,
-    struct proc_fdinfo **fd_buf,
-    size_t *fd_cap_bytes
-) {
+static void scan_pid_ports(MacSnapshot *snap, pid_t pid, uint32_t uid, int32_t all_states,
+                           struct proc_fdinfo **fd_buf, size_t *fd_cap_bytes) {
     if (*fd_cap_bytes == 0) {
         *fd_cap_bytes = 512 * sizeof(struct proc_fdinfo);
         *fd_buf = (struct proc_fdinfo *)malloc(*fd_cap_bytes);
@@ -303,7 +294,8 @@ static void scan_pid_ports(
             continue;
         }
         struct socket_fdinfo si;
-        int sret = proc_pidfdinfo(pid, (*fd_buf)[i].proc_fd, PROC_PIDFDSOCKETINFO, &si, (int)sizeof(si));
+        int sret =
+            proc_pidfdinfo(pid, (*fd_buf)[i].proc_fd, PROC_PIDFDSOCKETINFO, &si, (int)sizeof(si));
         if (sret != (int)sizeof(si)) {
             continue;
         }
@@ -313,12 +305,14 @@ static void scan_pid_ports(
         }
         if (si.psi.soi_kind == SOCKINFO_TCP) {
             uint8_t vflag = si.psi.soi_proto.pri_tcp.tcpsi_ini.insi_vflag;
-            if ((vflag & (INI_IPV4 | INI_IPV6)) == 0) {
+            unsigned int ip_flags = (unsigned int)INI_IPV4 | (unsigned int)INI_IPV6;
+            if (((unsigned int)vflag & ip_flags) == 0u) {
                 continue;
             }
             int st = si.psi.soi_proto.pri_tcp.tcpsi_state;
             int is_listen = (st == TSI_S_LISTEN);
-            if (!is_listen && !(all_states && (st == TSI_S_ESTABLISHED || st == TSI_S__CLOSE_WAIT))) {
+            if (!is_listen &&
+                !(all_states && (st == TSI_S_ESTABLISHED || st == TSI_S__CLOSE_WAIT))) {
                 continue;
             }
             uint16_t port = ntohs((uint16_t)si.psi.soi_proto.pri_tcp.tcpsi_ini.insi_lport);
@@ -417,8 +411,8 @@ uint64_t garrote_macos_snapshot(int32_t scan_all_ports, int32_t all_states) {
         char *name = read_name(pid, &bsd, &name_len);
         size_t cmd_len = 0;
         char *cmd = is_zombie
-            ? dup_bytes("", 0)
-            : read_cmdline(pid, &bsd, arg_max_cap, &arg_scratch, &arg_cap, &cmd_len);
+                        ? dup_bytes("", 0)
+                        : read_cmdline(pid, &bsd, arg_max_cap, &arg_scratch, &arg_cap, &cmd_len);
         if (!name || !cmd) {
             free(name);
             free(cmd);
@@ -479,11 +473,15 @@ uint64_t garrote_macos_ports_for_pids(const int32_t *pids, size_t count, int32_t
     return (uint64_t)(uintptr_t)snap;
 }
 
+static MacSnapshot *snapshot_from_handle(uint64_t handle) {
+    return (MacSnapshot *)(uintptr_t)handle;
+}
+
 uint64_t garrote_macos_proc_count(uint64_t handle) {
     if (handle == 0) {
         return 0;
     }
-    MacSnapshot *snap = (MacSnapshot *)(uintptr_t)handle;
+    const MacSnapshot *snap = snapshot_from_handle(handle);
     return (uint64_t)snap->proc_len;
 }
 
@@ -491,7 +489,7 @@ int32_t garrote_macos_proc_at(uint64_t handle, uint64_t idx, GarroteMacProc *out
     if (handle == 0 || !out) {
         return 0;
     }
-    MacSnapshot *snap = (MacSnapshot *)(uintptr_t)handle;
+    const MacSnapshot *snap = snapshot_from_handle(handle);
     if (idx >= snap->proc_len) {
         return 0;
     }
@@ -503,7 +501,7 @@ uint64_t garrote_macos_proc_name(uint64_t handle, uint64_t idx, uint8_t *dst, si
     if (handle == 0) {
         return 0;
     }
-    MacSnapshot *snap = (MacSnapshot *)(uintptr_t)handle;
+    const MacSnapshot *snap = snapshot_from_handle(handle);
     if (idx >= snap->proc_len) {
         return 0;
     }
@@ -519,7 +517,7 @@ uint64_t garrote_macos_proc_cmd(uint64_t handle, uint64_t idx, uint8_t *dst, siz
     if (handle == 0) {
         return 0;
     }
-    MacSnapshot *snap = (MacSnapshot *)(uintptr_t)handle;
+    const MacSnapshot *snap = snapshot_from_handle(handle);
     if (idx >= snap->proc_len) {
         return 0;
     }
@@ -535,7 +533,7 @@ uint64_t garrote_macos_port_count(uint64_t handle) {
     if (handle == 0) {
         return 0;
     }
-    MacSnapshot *snap = (MacSnapshot *)(uintptr_t)handle;
+    const MacSnapshot *snap = snapshot_from_handle(handle);
     return (uint64_t)snap->port_len;
 }
 
@@ -543,7 +541,7 @@ int32_t garrote_macos_port_at(uint64_t handle, uint64_t idx, GarroteMacPort *out
     if (handle == 0 || !out) {
         return 0;
     }
-    MacSnapshot *snap = (MacSnapshot *)(uintptr_t)handle;
+    const MacSnapshot *snap = snapshot_from_handle(handle);
     if (idx >= snap->port_len) {
         return 0;
     }
@@ -555,7 +553,7 @@ uint32_t garrote_macos_inaccessible_count(uint64_t handle) {
     if (handle == 0) {
         return 0;
     }
-    MacSnapshot *snap = (MacSnapshot *)(uintptr_t)handle;
+    const MacSnapshot *snap = snapshot_from_handle(handle);
     return snap->inaccessible_count;
 }
 
@@ -563,7 +561,7 @@ void garrote_macos_free_snapshot(uint64_t handle) {
     if (handle == 0) {
         return;
     }
-    MacSnapshot *snap = (MacSnapshot *)(uintptr_t)handle;
+    MacSnapshot *snap = snapshot_from_handle(handle);
     for (size_t i = 0; i < snap->proc_len; i++) {
         free(snap->procs[i].name);
         free(snap->procs[i].cmd);

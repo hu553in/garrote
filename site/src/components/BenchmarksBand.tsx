@@ -235,7 +235,7 @@ export function BenchmarksBand({ benchmarks, meta }: BenchmarksBandProps) {
                       {benchmarks.machine?.cpu ? ` · ${benchmarks.machine.cpu}` : ''}
                       {benchmarks.machine?.os ? ` · ${benchmarks.machine.os}` : ''}
                     </span>
-                    <span>measured via bench/run.sh (zero fabricated rivals)</span>
+                    <span>measured via bench/run.ts (zero fabricated rivals)</span>
                   </div>
                 </>
               ) : (

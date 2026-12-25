@@ -558,7 +558,7 @@ test "engine: --tree skips protected daemons and their subtrees during initial e
         let st = fake_state_empty()
         st.procs.push(mk_proc(2000, 1, "supervisor", "supervisor"))
         st.procs.push(mk_proc(2001, 2000, "worker", "worker"))
-        st.procs.push(mk_proc(2002, 2000, daemon_name.clone(), daemon_name.clone()))
+        st.procs.push(mk_proc(2002, 2000, daemon_name, daemon_name))
         st.procs.push(mk_proc(2003, 2002, "daemon-child", "daemon-child"))
         FakePlatformControl.set_state(move st)
 
@@ -605,7 +605,7 @@ test "engine: --tree skips protected daemons and their subtrees during initial e
         st.rules.push(.IgnoreSignal { pid: 2100, sig: std.sys.Signal.number(.Term) })
         st.delayed_spawns.push(FakeDelayedSpawn {
             at_ms: 500u64,
-            proc: mk_proc(2101, 2100, daemon_name.clone(), daemon_name.clone()),
+            proc: mk_proc(2101, 2100, daemon_name, daemon_name),
             spawned: false,
         })
         st.delayed_spawns.push(FakeDelayedSpawn {
@@ -634,7 +634,7 @@ test "engine: --dry-run --tree expands descendants and skips protected daemons" 
         st.procs.push(mk_proc(2200, 1, "supervisor", "supervisor"))
         st.procs.push(mk_proc(2201, 2200, "worker-a", "worker-a"))
         st.procs.push(mk_proc(2202, 2201, "subworker", "subworker"))
-        st.procs.push(mk_proc(2203, 2200, daemon_name.clone(), daemon_name.clone()))
+        st.procs.push(mk_proc(2203, 2200, daemon_name, daemon_name))
         st.procs.push(mk_proc(2204, 2203, "protected-kid", "protected-kid"))
         FakePlatformControl.set_state(move st)
 
@@ -812,7 +812,7 @@ test "engine: explicit pid overrides name skip on soft-protected daemon without 
 
     provide { Platform.Fake, std.sys.Stdio.Capture } {
         let st = fake_state_empty()
-        st.procs.push(mk_proc(2800, 1, daemon_name.clone(), daemon_name.clone()))
+        st.procs.push(mk_proc(2800, 1, daemon_name, daemon_name))
         FakePlatformControl.set_state(move st)
 
         assert run_cli([daemon_name.clone(), "pid:2800", "--json"]) == 0u8
@@ -825,7 +825,7 @@ test "engine: explicit pid overrides name skip on soft-protected daemon without 
 
     provide { Platform.Fake, std.sys.Stdio.Capture } {
         let st = fake_state_empty()
-        st.procs.push(mk_proc(2800, 1, daemon_name.clone(), daemon_name.clone()))
+        st.procs.push(mk_proc(2800, 1, daemon_name, daemon_name))
         FakePlatformControl.set_state(move st)
 
         assert run_cli(["pid:2800", daemon_name.clone(), "--json"]) == 0u8
@@ -904,7 +904,7 @@ test "engine: human output sanitizes control chars and preserves raw cmdline in 
 
     provide { Platform.Fake, std.sys.Stdio.Capture } {
         let st = fake_state_empty()
-        st.procs.push(mk_proc(2950, 1, "evil\nproc", nasty_cmd.clone()))
+        st.procs.push(mk_proc(2950, 1, "evil\nproc", nasty_cmd))
         FakePlatformControl.set_state(move st)
 
         assert run_cli(["list", "--full", "pid:2950"]) == 0u8

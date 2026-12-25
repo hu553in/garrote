@@ -18,3 +18,32 @@ sortPackageJson = { sortScripts = true }
 tabWidth = 2
 trailingComma = "es5"
 useTabs = false
+
+[lint]
+ignorePatterns = ["site/**"]
+reportUnusedDisableDirectives = "error"
+typeAware = true
+
+[lint.categories]
+correctness = "error"
+pedantic = "error"
+perf = "error"
+suspicious = "error"
+
+[lint.rules]
+"import/no-unassigned-import" = "error"
+"max-lines" = "off"
+"max-lines-per-function" = "off"
+"no-alert" = "error"
+"no-await-in-loop" = "off"
+"prefer-const" = "error"
+"typescript/ban-ts-comment" = [
+  "error",
+  { minimumDescriptionLength = 3, "ts-check" = false, "ts-expect-error" = "allow-with-description" },
+]
+"typescript/consistent-return" = "off"
+"typescript/no-confusing-void-expression" = ["error", { ignoreArrowShorthand = true }]
+"typescript/no-explicit-any" = "error"
+"typescript/prefer-readonly-parameter-types" = "off"
+"typescript/return-await" = ["error", "always"]
+"typescript/strict-boolean-expressions" = ["error", { allowNullableString = true }]

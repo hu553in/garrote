@@ -249,7 +249,7 @@ export function normalizeBenchmarks(input: unknown): BenchmarkData {
       label: 'binary size',
       headline: builtByBench
         ? 'Single self-contained --release executable built with BLOOD_CPU=generic (unstripped).'
-        : 'Measured size of the custom binary passed to bench/run.sh.',
+        : 'Measured size of the custom binary passed to bench/run.ts.',
       unit: 'KB',
       lowerIsBetter: true,
       garroteCommand: builtByBench
@@ -277,7 +277,7 @@ export function normalizeBenchmarks(input: unknown): BenchmarkData {
   return {
     measured,
     status: measured ? 'measured' : 'pending',
-    note: 'Benchmarks pending v0.1 release run — run bench/run.sh.',
+    note: 'Benchmarks pending v0.1 release run — run bench/run.ts.',
     machine,
     bloodVersion: stripPrefix(toStr(env.blood_version, '0.0.22'), 'blood'),
     garroteVersion: stripPrefix(toStr(env.garrote_version, '0.1.0'), 'garrote'),

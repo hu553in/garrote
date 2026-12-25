@@ -26,9 +26,7 @@ void garrote_install_sigint(void) {
     sigaction(SIGINT, &sa, NULL);
 }
 
-int32_t garrote_was_interrupted(void) {
-    return g_garrote_interrupted != 0 ? 1 : 0;
-}
+int32_t garrote_was_interrupted(void) { return g_garrote_interrupted != 0 ? 1 : 0; }
 
 int32_t garrote_sleep_ms(uint64_t ms) {
     if (g_garrote_interrupted != 0) {

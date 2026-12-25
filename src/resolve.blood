@@ -513,8 +513,7 @@ pub fn build_initial_tree_plan(
                 }
             }
         }
-        let added_cycle_root = false
-        for c in candidates {
+        let added_cycle_root = for c in candidates {
             if visited.insert(c.proc.pid) {
                 nodes.push(TreeNode {
                     proc: c.proc.clone(),
@@ -526,9 +525,10 @@ pub fn build_initial_tree_plan(
                 })
                 q_pids.push(c.proc.pid)
                 q_depths.push(0u32)
-                added_cycle_root = true
-                break
+                break true
             }
+        } else {
+            false
         }
         if !added_cycle_root {
             break

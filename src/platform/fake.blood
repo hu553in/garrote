@@ -43,6 +43,7 @@ pub struct FakePendingExit {
     pub exit_at_ms: u64
 }
 
+@derive(Copy)
 pub struct FakeSnapshotOmit {
     pub snapshot_call: u32
     pub pid: i32
@@ -75,7 +76,7 @@ pub struct FakeState {
     pub ports_for_pids_calls: u32
 }
 
-pub fn fake_state_empty() -> FakeState {
+priv fn fake_state_empty() -> FakeState {
     FakeState {
         self_pid: 9000,
         now_ms: 0u64,
