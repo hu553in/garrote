@@ -101,8 +101,9 @@ pub fn safe_send_signal(pid: i32, expected_token: u64, sig: i32) -> SafeSignalRe
         return .BlockedGuardrail
     }
     match Platform.get_start_token(pid) {
-        .None => return .ExitedBeforeSignal,
-        .Some(actual) => {
+        .Exited => return .ExitedBeforeSignal,
+        .Unavailable => return .BlockedGuardrail,
+        .Token(actual) => {
             if actual != expected_token {
                 return .ExitedBeforeSignal
             }

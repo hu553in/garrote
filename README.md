@@ -98,7 +98,7 @@ Measured on Apple M4 Pro (macOS 27.3.1, `blood 0.0.22`, `hyperfine 2.0.0`, `--wa
 `garrote` is built on pre-alpha Blood `v0.0.22` to stress-test the language on a real systems CLI:
 
 - **`service Platform` (`needs` / `provide`):** OS syscalls, virtual sleep, interruptible TTY reads, and monotonic clocks live behind one Blood service. All 38 unit, property (`pkg/verify`), and engine tests run deterministically in milliseconds on `Platform.Fake` + `Stdio.Capture` without spawning processes (backed by 12 live OS E2E tests in `tests/e2e.sh`).
-- **Minimal, leak-free FFI:** `ffi.symbols` exports only `["kill", "garrote_*"]` — a 174-line portable `c/posix_signal.c` for `sigaction`/`nanosleep`/`CLOCK_MONOTONIC`/atomic `pselect` on a private `O_NONBLOCK` TTY descriptor and a bounds-checked `c/macos_proc.c` for Apple `libproc` and `KERN_PROCARGS2` (aligned by `PROC_FLAG_LP64`, rejecting front-truncated full-`KERN_ARGMAX` buffers, and strictly bounded to `argc` so `envp` secrets never leak even when `argv[0]` is empty). Linux parses `/proc` directly in Blood using `std.sys.Fs`.
+- **Minimal, leak-free FFI:** `ffi.symbols` exports only `["kill", "garrote_*"]` — a 166-line portable `c/posix_signal.c` for `sigaction`/`nanosleep`/`CLOCK_MONOTONIC`/atomic `pselect` on a private `O_NONBLOCK` TTY descriptor and a bounds-checked `c/macos_proc.c` for Apple `libproc` and `KERN_PROCARGS2` (aligned by `PROC_FLAG_LP64`, rejecting front-truncated full-`KERN_ARGMAX` buffers, and strictly bounded to `argc` so `envp` secrets never leak even when `argv[0]` is empty). Linux parses `/proc` directly in Blood using `std.sys.Fs`.
 
 ---
 

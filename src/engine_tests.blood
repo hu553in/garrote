@@ -1022,7 +1022,7 @@ test "engine: tree rescan excludes newly protected daemon AND pre-existing desce
         assert !alive.contains(3122)
     }
 
-    // Case D: living intermediate helper row is temporarily omitted during rescan -> fails closed as barrier + error
+    // Case D: living intermediate helper becomes inaccessible (omitted from snapshot + token lookup fails + EPERM on kill(0)) -> fail closed
     provide { Platform.Fake, std.sys.Stdio.Capture } {
         let st = fake_state_empty()
         st.procs.push(mk_proc(3150, 1, "sup", "supervisor"))
@@ -1031,7 +1031,9 @@ test "engine: tree rescan excludes newly protected daemon AND pre-existing desce
         st.procs.push(mk_proc(3153, 3151, "direct-worker", "direct worker"))
         st.rules.push(.IgnoreSignal { pid: 3150, sig: std.sys.Signal.number(.Int) })
         st.rules.push(.IgnoreSignal { pid: 3150, sig: std.sys.Signal.number(.Term) })
+        st.rules.push(.DenyPermission { pid: 3151 })
         st.snapshot_omits.push(FakeSnapshotOmit { snapshot_call: 2u32, pid: 3151 })
+        st.token_denied_pids.push(3151)
         FakePlatformControl.set_state(move st)
 
         assert run_cli(["--tree", "--timeout", "1000ms", "pid:3150", "pid:3153", "--json"]) == 3u8

@@ -503,22 +503,35 @@ pub fn linux_ports_for_pids(pids: [i32], all_states: bool) -> Vec<PortBinding> n
     deduplicate_ports(raw_ports)
 }
 
-pub fn linux_get_start_token(pid: i32) -> Option<u64> needs { std.sys.Fs } {
+pub fn linux_get_start_token(pid: i32) -> StartTokenLookup needs { std.sys.Fs } {
     if pid <= 0 {
-        return .None
+        return .Exited
     }
     let scratch = std.bytes.Bytes.with_capacity(512u64)
-    if !read_proc_file("/proc/$pid/stat", mut scratch) {
-        return .None
+    let read_ok = try {
+        std.sys.Fs.read_into("/proc/$pid/stat", mut scratch)?
+        true
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .Exited,
+        std.sys.IoError { kind: .Other { code }, .. } => {
+            if code == std.os.ESRCH {
+                return .Exited
+            }
+            return .Unavailable
+        },
+        std.sys.IoError { .. } => return .Unavailable,
+    }
+    if !read_ok {
+        return .Unavailable
     }
     match parse_proc_stat(scratch.view_of()) {
         .Some(st) => {
             if st.state == ProcState.Zombie {
-                .None
+                .Exited
             } else {
-                .Some(st.start_token)
+                .Token(st.start_token)
             }
         },
-        .None => .None,
+        .None => .Unavailable,
     }
 }

@@ -168,13 +168,17 @@ pub fn macos_ports_for_pids(pids: [i32], all_states: bool) -> Vec<PortBinding> n
     []
 }
 
-pub fn macos_get_start_token(pid: i32) -> Option<u64> needs { MacosProcFfi } {
+pub fn macos_get_start_token(pid: i32) -> StartTokenLookup needs { MacosProcFfi } {
     if std.os.target() is .MacOs {
         let tok: u64 = 0u64
-        if MacosProcFfi.garrote_macos_get_start_token(pid, mut tok) != 0 {
-            return .Some(tok)
+        let rc = MacosProcFfi.garrote_macos_get_start_token(pid, mut tok)
+        if rc > 0 {
+            return .Token(tok)
         }
-        return .None
+        if rc == 0 {
+            return .Exited
+        }
+        return .Unavailable
     }
-    .None
+    .Unavailable
 }

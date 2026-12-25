@@ -102,8 +102,9 @@ priv fn is_tracked_alive(t: TrackedProc) -> bool needs { Platform } {
         return true
     }
     match Platform.get_start_token(t.proc.pid) {
-        .None => return false,
-        .Some(actual) => {
+        .Exited => return false,
+        .Unavailable => return true,
+        .Token(actual) => {
             if actual != t.proc.start_token {
                 return false
             }
@@ -244,6 +245,28 @@ priv fn has_living_ancestor_pending_kill(idx: u64, tracked: Vec<TrackedProc>, pi
     false
 }
 
+priv fn is_pid_confirmed_exited(pid: i32, expected_token: Option<u64>) -> bool needs { Platform } {
+    if Platform.is_interrupted() {
+        return false
+    }
+    match Platform.get_start_token(pid) {
+        .Exited => true,
+        .Unavailable => {
+            if Platform.is_interrupted() {
+                return false
+            }
+            match Platform.send_signal(pid, 0) {
+                .AlreadyExited => true,
+                _ => false,
+            }
+        },
+        .Token(actual) => match expected_token {
+            .Some(exp) => actual != exp,
+            .None => false,
+        },
+    }
+}
+
 priv fn ancestor_chain_became_protected(
     pid: i32,
     start_ppid: i32,
@@ -277,8 +300,8 @@ priv fn ancestor_chain_became_protected(
             }
             cur = pproc.ppid
         } else {
-            // An ancestor omitted from the snapshot that is still alive cannot be verified safe; fail closed.
-            if Platform.get_start_token(cur).is_some() {
+            // An ancestor omitted from the snapshot that is not confirmed exited (ESRCH/zombie) cannot be verified safe.
+            if !is_pid_confirmed_exited(cur, .None) {
                 return true
             }
             if tracked_ppid.lookup(cur) is .Some(tppid) {
@@ -328,13 +351,13 @@ priv fn merge_rescan_descendants(
         }
         let pidx_opt = snap_by_pid.lookup(t.proc.pid)
         let .Some(pidx) = pidx_opt else {
-            let alive = is_tracked_alive(t)
+            let confirmed_dead = is_pid_confirmed_exited(t.proc.pid, .Some(t.proc.start_token))
             if Platform.is_interrupted() {
                 return
             }
             t.done = true
             t.end_ms = now
-            if alive {
+            if !confirmed_dead {
                 let _ = protected_pids.insert(t.proc.pid)
                 t.outcome = "blocked_guardrail"
                 t.error = .Some("pid ${t.proc.pid} (${t.proc.name}): metadata unavailable during rescan; refusing to signal")

@@ -70,22 +70,16 @@ int32_t garrote_read_tty_line(uint8_t *buf, size_t cap, int32_t *out_len) {
         return -1;
     }
 
-    int read_fd = STDIN_FILENO;
-    int owned_fd = -1;
     char tty_path[1024];
-    if (isatty(STDIN_FILENO) == 1 && ttyname_r(STDIN_FILENO, tty_path, sizeof(tty_path)) == 0) {
-        int fd = open(tty_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
-        if (fd >= 0 && fd < FD_SETSIZE) {
-            read_fd = fd;
-            owned_fd = fd;
-        } else if (fd >= 0) {
-            close(fd);
-        }
+    if (isatty(STDIN_FILENO) != 1 || ttyname_r(STDIN_FILENO, tty_path, sizeof(tty_path)) != 0) {
+        return -1;
     }
-    if (read_fd < 0 || read_fd >= FD_SETSIZE) {
-        if (owned_fd >= 0) {
-            close(owned_fd);
-        }
+    int read_fd = open(tty_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
+    if (read_fd < 0) {
+        return -1;
+    }
+    if (read_fd >= FD_SETSIZE) {
+        close(read_fd);
         return -1;
     }
 
@@ -167,8 +161,6 @@ int32_t garrote_read_tty_line(uint8_t *buf, size_t cap, int32_t *out_len) {
     }
 
 cleanup:
-    if (owned_fd >= 0) {
-        close(owned_fd);
-    }
+    close(read_fd);
     return result;
 }

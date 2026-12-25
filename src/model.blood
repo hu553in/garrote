@@ -72,6 +72,13 @@ pub struct Snapshot {
 }
 
 @derive(Copy, std.Eq, std.Show)
+pub enum StartTokenLookup {
+    Token(u64),
+    Exited,
+    Unavailable,
+}
+
+@derive(Copy, std.Eq, std.Show)
 pub enum SignalOutcome {
     Sent,
     AlreadyExited,

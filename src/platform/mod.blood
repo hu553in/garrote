@@ -19,7 +19,7 @@ extern service PosixSignalFfi {
 pub service Platform {
     fn snapshot(scan_all_ports: bool, all_states: bool) -> Snapshot;
     fn ports_for_pids(pids: [i32], all_states: bool) -> Vec<PortBinding>;
-    fn get_start_token(pid: i32) -> Option<u64>;
+    fn get_start_token(pid: i32) -> StartTokenLookup;
     fn send_signal(pid: i32, sig: i32) -> SignalOutcome;
     fn sleep_ms(ms: u64) -> bool;
     fn is_interrupted() -> bool;
@@ -50,11 +50,11 @@ pub layer Platform.Live: Platform needs { std.sys.Fs, PosixSignalFfi, MacosProcF
         }
     }
 
-    fn get_start_token(pid: i32) -> Option<u64> {
+    fn get_start_token(pid: i32) -> StartTokenLookup {
         match std.os.target() {
             .MacOs => macos_get_start_token(pid),
             .Linux => linux_get_start_token(pid),
-            _ => .None,
+            _ => .Unavailable,
         }
     }
 

@@ -66,6 +66,7 @@ pub struct FakeState {
     pub delayed_spawns: Vec<FakeDelayedSpawn>
     pub exec_changes: Vec<FakeExecChange>
     pub snapshot_omits: Vec<FakeSnapshotOmit>
+    pub token_denied_pids: Vec<i32>
     pub token_changes: Vec<FakeTokenChange>
     pub pending_exits: Vec<FakePendingExit>
     pub sent_signals: Vec<RecordedSignal>
@@ -93,6 +94,7 @@ pub fn fake_state_empty() -> FakeState {
         delayed_spawns: [],
         exec_changes: [],
         snapshot_omits: [],
+        token_denied_pids: [],
         token_changes: [],
         pending_exits: [],
         sent_signals: [],
@@ -388,7 +390,7 @@ pub layer Platform.Fake: Platform, FakePlatformControl needs { std.sys.Stdio } {
         })
     }
 
-    fn get_start_token(pid: i32) -> Option<u64> {
+    fn get_start_token(pid: i32) -> StartTokenLookup {
         std.sync.Shared.with_mutex(state, |mut st| {
             fake_apply_due_events(mut st)
             st.token_lookup_calls = st.token_lookup_calls + 1u32
@@ -396,6 +398,9 @@ pub layer Platform.Fake: Platform, FakePlatformControl needs { std.sys.Stdio } {
                 if st.token_lookup_calls == n {
                     st.interrupted = true
                 }
+            }
+            if st.token_denied_pids.contains(pid) {
+                return .Unavailable
             }
             for tc in mut st.token_changes {
                 if tc.pid == pid && !tc.applied {
@@ -409,10 +414,13 @@ pub layer Platform.Fake: Platform, FakePlatformControl needs { std.sys.Stdio } {
             }
             for p in st.procs {
                 if p.pid == pid {
-                    return .Some(p.start_token)
+                    if p.state == ProcState.Zombie {
+                        return .Exited
+                    }
+                    return .Token(p.start_token)
                 }
             }
-            .None
+            .Exited
         })
     }
 

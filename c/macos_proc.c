@@ -577,8 +577,15 @@ int32_t garrote_macos_get_start_token(int32_t pid, uint64_t *out_token) {
         return 0;
     }
     struct proc_bsdinfo bsd;
+    errno = 0;
     int ret = proc_pidinfo((pid_t)pid, PROC_PIDTBSDINFO, 1, &bsd, (int)sizeof(bsd));
-    if (ret != (int)sizeof(bsd) || bsd.pbi_status == SZOMB) {
+    if (ret != (int)sizeof(bsd)) {
+        if (errno == ESRCH) {
+            return 0;
+        }
+        return -1;
+    }
+    if (bsd.pbi_status == SZOMB) {
         return 0;
     }
     *out_token = bsd.pbi_start_tvsec * 1000000ULL + bsd.pbi_start_tvusec;
