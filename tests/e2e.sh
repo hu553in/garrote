@@ -297,13 +297,19 @@ time.sleep(30)
     p9.kill(); p9.wait(timeout=3)
     print("  PASS: live Ctrl-C interrupts bleed promptly with exit code 130 and JSON report")
 
-    # 10. Empty argv[0] MUST NOT leak envp (canary secret) + >65536-byte cmdline not truncated
-    sleep_bin = shutil.which("sleep") or "/bin/sleep"
-    canary_env = dict(os.environ)
-    canary_env["GARROTE_SECRET_CANARY"] = "leak_check"
+    # 10. Empty argv[0] & full-KERN_ARGMAX MUST NOT leak envp + >65536-byte cmdline stays intact
+    cc_bin = shutil.which("cc") or shutil.which("clang")
+    assert cc_bin, "C compiler (cc/clang) required for empty-argv0 E2E fixture"
+    helper_src = os.path.join(tmpdir, "sleeper.c")
+    helper_bin = os.path.join(tmpdir, "sleeper")
+    with open(helper_src, "w") as hf:
+        hf.write("#include <unistd.h>\nint main(void) { pause(); return 0; }\n")
+    subprocess.check_call([cc_bin, "-O0", helper_src, "-o", helper_bin])
+
+    canary_env = {"PATH": "/usr/bin:/bin", "GARROTE_SECRET_CANARY": "leak_check"}
     p10 = subprocess.Popen(
-        ["", "5"],
-        executable=sleep_bin,
+        ["", "garrote_empty_argv0_marker"],
+        executable=helper_bin,
         env=canary_env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -314,9 +320,10 @@ time.sleep(30)
     assert r10.returncode == 0, f"empty argv0 rc={r10.returncode} out={r10.stdout} err={r10.stderr}"
     assert "GARROTE_SECRET_CANARY" not in r10.stdout, f"ENVP LEAKED: {r10.stdout}"
     assert "leak_check" not in r10.stdout, f"ENVP VALUE LEAKED: {r10.stdout}"
+    assert "PATH=" not in r10.stdout, f"ENVP PATH LEAKED: {r10.stdout}"
     d10 = json.loads(r10.stdout)
     assert len(d10["processes"]) == 1 and d10["processes"][0]["pid"] == p10.pid, d10
-    assert "5" in d10["processes"][0]["cmdline"], d10
+    assert d10["processes"][0]["cmdline"] == " garrote_empty_argv0_marker", d10
     p10.kill(); p10.wait(timeout=3)
 
     big_sentinel = "GARROTE_BIGARG_TAIL_SENTINEL"
@@ -330,7 +337,54 @@ time.sleep(30)
     assert len(d10b["processes"]) == 1, d10b
     assert big_sentinel in d10b["processes"][0]["cmdline"], "cmdline >65536 bytes was truncated"
     p10b.kill(); p10b.wait(timeout=3)
-    print("  PASS: empty argv[0] never leaks envp canary and >65536-byte cmdline stays intact")
+
+    if sys.platform == "darwin":
+        import ctypes
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        argmax_val = int(subprocess.check_output(["sysctl", "-n", "kern.argmax"], text=True).strip())
+        # Fill env on non-SIP helper until sysctl(KERN_PROCARGS2) returns full KERN_ARGMAX (front-truncated)
+        p10c = None
+        hit_full_argmax = False
+        for delta in (350, 400, 450, 500, 550, 600, 700, 800):
+            pad = argmax_val - delta
+            if pad <= 64:
+                continue
+            half = pad // 2
+            big_env = {
+                "PATH": "/usr/bin:/bin",
+                "A": "X" * half,
+                "GARROTE_ARGMAX_ENV_CANARY": "TOPSECRET_" + ("Y" * (pad - half)),
+            }
+            try:
+                cand = subprocess.Popen(
+                    [helper_bin, "arg1"],
+                    env=big_env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except OSError:
+                continue
+            children.append(cand)
+            time.sleep(0.05)
+            probe_buf = ctypes.create_string_buffer(argmax_val)
+            probe_sz = ctypes.c_size_t(argmax_val)
+            ret = libc.sysctl((ctypes.c_int * 3)(1, 49, cand.pid), 3, probe_buf, ctypes.byref(probe_sz), None, 0)
+            if ret == 0 and probe_sz.value == argmax_val:
+                p10c = cand
+                hit_full_argmax = True
+                break
+            cand.kill(); cand.wait(timeout=3)
+        assert p10c is not None and hit_full_argmax, "failed to reproduce full-KERN_ARGMAX front-truncated buffer"
+        r10c = run_garrote("list", "--json", f"pid:{p10c.pid}")
+        assert r10c.returncode == 0, f"argmax fixture rc={r10c.returncode} stderr={r10c.stderr}"
+        assert "GARROTE_ARGMAX_ENV_CANARY" not in r10c.stdout, f"ARGMAX ENVP KEY LEAKED: {r10c.stdout[:200]}"
+        assert "TOPSECRET_" not in r10c.stdout, f"ARGMAX ENVP VALUE LEAKED: {r10c.stdout[:200]}"
+        assert "XXXXX" not in r10c.stdout, f"ARGMAX ENVP PAYLOAD LEAKED: {r10c.stdout[:200]}"
+        d10c = json.loads(r10c.stdout)
+        assert len(d10c["processes"]) == 1 and d10c["processes"][0]["cmdline"] == "", d10c
+        p10c.kill(); p10c.wait(timeout=3)
+
+    print("  PASS: empty argv[0] & full-KERN_ARGMAX never leak envp and >65536-byte cmdline stays intact")
 
     # 11. Live unreaped zombie exits 3 with outcome == "zombie"
     pz = subprocess.Popen([sys.executable, "-c", "pass"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

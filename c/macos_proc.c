@@ -141,9 +141,7 @@ static size_t query_argmax(void) {
         if (val > 4u * 1024u * 1024u) {
             val = 4u * 1024u * 1024u;
         }
-        if (val >= 65536u) {
-            return val;
-        }
+        return val;
     }
     return 262144u;
 }
@@ -180,7 +178,7 @@ static char *read_cmdline(
             ret = sysctl(mib, 3, *scratch, &size, NULL, 0);
         }
     }
-    if (ret != 0 || size < sizeof(int32_t)) {
+    if (ret != 0 || size < sizeof(int32_t) || size >= *scratch_cap) {
         return dup_bytes("", 0);
     }
     int32_t argc = 0;
