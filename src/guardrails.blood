@@ -1,0 +1,112 @@
+namespace garrote;
+
+@derive(std.Eq, std.Show)
+pub enum GuardrailDecision {
+    Allow,
+    Skip(str),
+    BlockHard(str),
+    Zombie(i32),
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum SafeSignalResult {
+    Sent,
+    ExitedBeforeSignal,
+    PermissionDenied,
+    BlockedGuardrail,
+    Failed(i32),
+}
+
+pub fn is_valid_kill_pid(pid: i32) -> bool {
+    let v = pid.to_i64()
+    v >= MIN_PID && v <= MAX_PID
+}
+
+pub fn build_ancestor_set(procs: Vec<ProcessInfo>, self_pid: i32) -> Set<i32> {
+    let ppid_map: Map<i32, i32> = Map.new()
+    for p in procs {
+        ppid_map.insert(p.pid, p.ppid)
+    }
+    let ancestors: Set<i32> = Set.new()
+    let cur_opt = ppid_map.lookup(self_pid)
+    let depth: u32 = 0u32
+    while depth < 1024u32 {
+        let .Some(cur) = cur_opt else { break }
+        if cur <= 1 || cur == self_pid || ancestors.contains(cur) {
+            break
+        }
+        let _ = ancestors.insert(cur)
+        cur_opt = ppid_map.lookup(cur)
+        depth = depth + 1u32
+    }
+    ancestors
+}
+
+pub fn is_protected_daemon_for_os(name: str, os: std.os.Os) -> bool {
+    match os {
+        .MacOs => {
+            name == "WindowServer"
+                || name == "loginwindow"
+                || name == "kernel_task"
+                || name == "coreaudiod"
+                || name == "opendirectoryd"
+        },
+        .Linux => {
+            name == "systemd-journald"
+                || name == "dbus-daemon"
+                || name == "sshd"
+        },
+        _ => false,
+    }
+}
+
+pub fn evaluate_guardrail(
+    proc: ProcessInfo,
+    explicit_pid: bool,
+    self_pid: i32,
+    ancestors: Set<i32>,
+    os: std.os.Os,
+) -> GuardrailDecision {
+    if !is_valid_kill_pid(proc.pid) {
+        return .BlockHard("refused pid ${proc.pid} (must be >= 2)")
+    }
+    if proc.pid == self_pid {
+        if explicit_pid {
+            return .BlockHard("refused to kill self (pid ${proc.pid})")
+        }
+        return .Skip("self")
+    }
+    if ancestors.contains(proc.pid) {
+        if explicit_pid {
+            return .BlockHard("refused to kill ancestor process (pid ${proc.pid}, ${proc.name})")
+        }
+        return .Skip("ancestor")
+    }
+    if !explicit_pid && is_protected_daemon_for_os(proc.name, os) {
+        return .Skip("protected_daemon")
+    }
+    if proc.state == ProcState.Zombie {
+        return .Zombie(proc.ppid)
+    }
+    .Allow
+}
+
+pub fn safe_send_signal(pid: i32, expected_token: u64, sig: i32) -> SafeSignalResult needs { Platform } {
+    if !is_valid_kill_pid(pid) {
+        return .BlockedGuardrail
+    }
+    match Platform.get_start_token(pid) {
+        .None => return .ExitedBeforeSignal,
+        .Some(actual) => {
+            if actual != expected_token {
+                return .ExitedBeforeSignal
+            }
+        },
+    }
+    match Platform.send_signal(pid, sig) {
+        .Sent => .Sent,
+        .AlreadyExited => .ExitedBeforeSignal,
+        .PermissionDenied => .PermissionDenied,
+        .Failed(code) => .Failed(code),
+    }
+}

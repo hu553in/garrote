@@ -1,0 +1,574 @@
+namespace garrote;
+
+@derive(std.Eq, std.Show)
+pub enum PromptDecision {
+    All,
+    Selected(Vec<u64>),
+    Cancelled,
+    Interrupted,
+}
+
+pub fn write_stdout(s: str) needs { std.sys.Stdio } {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    b.push_str(s)
+    let _ = try {
+        std.sys.Stdio.write_out_or_broken_pipe(b.view_of())?
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("garrote: stdout write failed ($path)")
+            false
+        },
+    }
+}
+
+pub fn write_stdout_line(s: str) needs { std.sys.Stdio } {
+    let b = std.bytes.Bytes.with_capacity(s.len() + 1u64)
+    b.push_str(s)
+    b.push_byte(10u8)
+    let _ = try {
+        std.sys.Stdio.write_out_or_broken_pipe(b.view_of())?
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("garrote: stdout write failed ($path)")
+            false
+        },
+    }
+}
+
+pub fn write_stderr_line(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(s)
+}
+
+pub fn format_rss(bytes: u64) -> str {
+    if bytes == 0u64 {
+        return "0B"
+    }
+    if bytes < 1024u64 {
+        return "${bytes}B"
+    }
+    let kb = bytes / 1024u64
+    if kb < 1024u64 {
+        return "${kb}K"
+    }
+    let mb = kb / 1024u64
+    if mb < 1024u64 {
+        return "${mb}M"
+    }
+    let gb_tenths = (mb * 10u64) / 1024u64
+    let whole = gb_tenths / 10u64
+    let frac = gb_tenths % 10u64
+    "${whole}.${frac}G"
+}
+
+priv fn pad_right(s: str, width: u64) -> str {
+    if s.len() >= width {
+        return s.clone()
+    }
+    let out = std.text.with_capacity(width)
+    out.push(s)
+    let pad = width - s.len()
+    for _ in 0u64..pad {
+        out.push(" ")
+    }
+    out
+}
+
+priv fn pad_left(s: str, width: u64) -> str {
+    if s.len() >= width {
+        return s.clone()
+    }
+    let out = std.text.with_capacity(width)
+    let pad = width - s.len()
+    for _ in 0u64..pad {
+        out.push(" ")
+    }
+    out.push(s)
+    out
+}
+
+priv fn format_cmd(proc: ProcessInfo, full: bool) -> str {
+    let base = if proc.cmdline.len() > 0u64 {
+        proc.cmdline.clone()
+    } else if proc.state == ProcState.Zombie {
+        "[${proc.name}] <defunct>"
+    } else {
+        proc.name.clone()
+    }
+    if full || base.len() <= 72u64 {
+        return base
+    }
+    let cut = std.text.floor_char_boundary(base, 69u64)
+    let head = base[..cut]
+    "${head}..."
+}
+
+priv fn join_str_vec(items: Vec<str>, sep: str) -> str {
+    if items.len() == 0u64 {
+        return "-"
+    }
+    let out = std.text.with_capacity(32u64)
+    for i in 0u64..items.len() {
+        if i > 0u64 {
+            out.push(sep)
+        }
+        out.push(items[i])
+    }
+    out
+}
+
+pub fn print_help() needs { std.sys.Stdio } {
+    write_stdout(
+        "garrote $VERSION — native process & port killer written in Blood\n\n"
+    )
+    write_stdout(
+        "USAGE:\n"
+    )
+    write_stdout(
+        "  garrote [KILL_FLAGS] [--] <TARGET>...\n"
+    )
+    write_stdout(
+        "  garrote list [LIST_FLAGS] [--] [TARGET]...\n"
+    )
+    write_stdout(
+        "  garrote --help | --version\n\n"
+    )
+    write_stdout(
+        "TARGETS:\n"
+    )
+    write_stdout(
+        "  :3000 | port:3000 | tcp:3000   TCP listening port (1..65535)\n"
+    )
+    write_stdout(
+        "  12345 | pid:12345              Process ID (2..2147483647)\n"
+    )
+    write_stdout(
+        "  node  | name:node              Case-insensitive process name substring\n"
+    )
+    write_stdout(
+        "  cmd:vite                       Case-insensitive cmdline substring\n"
+    )
+    write_stdout(
+        "  /regex/ | re:regex             Regex against cmdline\n\n"
+    )
+    write_stdout(
+        "KILL FLAGS:\n"
+    )
+    write_stdout(
+        "  --bleed               Escalate SIGINT -> SIGTERM -> SIGKILL (default)\n"
+    )
+    write_stdout(
+        "  -9, --force           Send SIGKILL immediately\n"
+    )
+    write_stdout(
+        "  -s, --signal <SIG>    Send one signal (fire-and-forget; INT/TERM/KILL/HUP/QUIT/USR1/USR2 or 1..31)\n"
+    )
+    write_stdout(
+        "  --timeout <DUR>       Bleed budget >= 100ms (default: 4s; e.g. 500ms, 10s)\n"
+    )
+    write_stdout(
+        "  -t, --tree            Include child process subtree\n"
+    )
+    write_stdout(
+        "  -f, --full            Match short text targets against full cmdline\n"
+    )
+    write_stdout(
+        "  -y, --yes             Skip confirmation prompt on multiple matches\n"
+    )
+    write_stdout(
+        "  -i, --interactive     Always prompt before signaling\n"
+    )
+    write_stdout(
+        "  -n, --dry-run         Resolve and print plan without sending signals\n"
+    )
+    write_stdout(
+        "  --json                Emit structured JSON (contract v1) on stdout\n"
+    )
+    write_stdout(
+        "  -q, --quiet           Suppress stdout on success\n\n"
+    )
+    write_stdout(
+        "LIST FLAGS:\n"
+    )
+    write_stdout(
+        "  --ports               Only show processes listening on ports\n"
+    )
+    write_stdout(
+        "  -t, --tree            Render process tree\n"
+    )
+    write_stdout(
+        "  -f, --full            Match against full cmdline and do not truncate\n"
+    )
+    write_stdout(
+        "  --json                Emit structured JSON (contract v1) on stdout\n"
+    )
+}
+
+pub fn print_empty_args_usage() needs { std.sys.Stdio } {
+    write_stderr_line("usage: garrote [FLAGS] <TARGET>...  |  garrote list --ports")
+    write_stderr_line("try:   garrote --help")
+}
+
+pub fn print_version() needs { std.sys.Stdio } {
+    write_stdout_line("garrote $VERSION")
+}
+
+pub fn emit_cli_error(err: CliError) needs { std.sys.Stdio } {
+    if err.json {
+        let rep = ErrorReportJson {
+            version: 1u32,
+            command: "error",
+            status: "invalid_args",
+            error: err.message.clone(),
+        }
+        write_stdout_line(std.json.encode(rep))
+    } else {
+        write_stderr_line("garrote: ${err.message}")
+    }
+}
+
+pub fn format_candidate_table(candidates: Vec<Candidate>, full: bool) -> str {
+    let out = std.text.with_capacity(256u64)
+    out.push("  # |     PID |   UID |    RSS | PORTS        | CMD\n")
+    for i in 0u64..candidates.len() {
+        let c = candidates[i]
+        let idx_str = pad_left("${i + 1u64}", 3u64)
+        let pid_str = pad_left("${c.proc.pid}", 7u64)
+        let uid_str = pad_left("${c.proc.uid}", 5u64)
+        let rss_str = pad_left(format_rss(c.proc.rss_bytes), 6u64)
+        let ports_str = pad_right(join_str_vec(c.ports, ","), 12u64)
+        let cmd_str = format_cmd(c.proc, full)
+        out.push("$idx_str | $pid_str | $uid_str | $rss_str | $ports_str | $cmd_str\n")
+    }
+    out
+}
+
+priv fn read_stdin_line() -> Option<str> needs { std.sys.Stdio } {
+    let buf = std.bytes.Bytes.with_capacity(128u64)
+    let got_any = false
+    loop {
+        let chunk = std.bytes.Bytes.with_capacity(64u64)
+        let n = try {
+            std.sys.Stdio.read_in(mut chunk)?
+        } catch {
+            std.sys.IoError { .. } => return .None,
+        }
+        if n == 0u64 {
+            if !got_any {
+                return .None
+            }
+            break
+        }
+        got_any = true
+        let found_nl = for i in 0u64..chunk.len() {
+            let b = chunk.byte(i)
+            if b == 10u8 {
+                break true
+            }
+            buf.push_byte(b)
+        } else {
+            false
+        }
+        if found_nl {
+            break
+        }
+    }
+    .Some(std.text.from_utf8_lossy(buf.view_of()))
+}
+
+priv fn parse_selection(line: str, count: u64) -> Option<PromptDecision> {
+    let trimmed = std.text.ascii_lower_str(std.text.trim(line))
+    if trimmed.len() == 0u64 || trimmed == "n" || trimmed == "no" {
+        return .Some(.Cancelled)
+    }
+    if trimmed == "a" || trimmed == "all" || trimmed == "y" || trimmed == "yes" {
+        return .Some(.All)
+    }
+    let parts = std.text.split(trimmed, ",")
+    let selected: Vec<u64> = []
+    let seen: Set<u64> = Set.new()
+    for part in parts {
+        let p = std.text.trim(part)
+        if p.len() == 0u64 {
+            return .None
+        }
+        let num = try {
+            std.text.parse_u64(p)?
+        } catch {
+            std.Malformed { .. } => return .None,
+            std.Overflow {} => return .None,
+        }
+        if num < 1u64 || num > count {
+            return .None
+        }
+        let zero_idx = num - 1u64
+        if seen.insert(zero_idx) {
+            selected.push(zero_idx)
+        }
+    }
+    if selected.len() == 0u64 {
+        return .None
+    }
+    .Some(.Selected(selected))
+}
+
+pub fn prompt_confirmation(candidates: Vec<Candidate>, full: bool) -> PromptDecision needs { Platform, std.sys.Stdio } {
+    write_stdout(format_candidate_table(candidates, full))
+    loop {
+        write_stdout("Kill [a]ll, select (e.g. 1,3), or [n]o? ")
+        let line_opt = read_stdin_line()
+        if Platform.is_interrupted() {
+            return .Interrupted
+        }
+        let .Some(line) = line_opt else {
+            return .Cancelled
+        }
+        match parse_selection(line, candidates.len()) {
+            .Some(decision) => return decision,
+            .None => {
+                write_stderr_line("invalid selection; enter 'a', 'n', or comma-separated indices 1..${candidates.len()}")
+            },
+        }
+    }
+}
+
+pub fn emit_warnings(
+    skipped: Vec<SkippedJson>,
+    unmatched: Vec<str>,
+    hidden_ports: Vec<HiddenPortJson>,
+    show_unmatched: bool,
+) needs { std.sys.Stdio } {
+    for sk in skipped {
+        write_stderr_line("warning: skipped pid ${sk.pid} (${sk.name}): ${sk.reason}")
+    }
+    for hp in hidden_ports {
+        write_stderr_line("port :${hp.port} is listening (uid=${hp.owner_uid}), PID hidden — ${hp.hint}")
+    }
+    if show_unmatched {
+        for u in unmatched {
+            write_stderr_line("warning: no matching process for '$u'")
+        }
+    }
+}
+
+pub fn emit_kill_human(
+    report: KillReportJson,
+    opts: KillOpts,
+) needs { std.sys.Stdio } {
+    let quiet = opts.quiet
+    let full = opts.full
+    let has_any_result = report.results.len() > 0u64
+    emit_warnings(report.skipped, report.unmatched, report.hidden_ports, has_any_result)
+
+    if report.status == "not_found" {
+        if report.unmatched.len() == 1u64 {
+            write_stderr_line("garrote: no matching process for '${report.unmatched[0u64]}'")
+        } else {
+            write_stderr_line("garrote: no matching processes found")
+        }
+        if report.inaccessible_count > 0u32 {
+            write_stderr_line("hint: ${report.inaccessible_count} processes inaccessible — retry with sudo")
+        }
+        return
+    }
+
+    for r in report.results {
+        if r.outcome == "permission_denied" || r.outcome == "blocked_guardrail" || r.outcome == "zombie" || r.outcome == "survived_sigkill" {
+            let msg = match r.error {
+                .Some(e) => e,
+                .None => "pid ${r.pid} (${r.name}): ${r.outcome}",
+            }
+            write_stderr_line("garrote: $msg")
+        } else if r.outcome == "interrupted" {
+            let sig_info = match r.final_signal {
+                .Some(s) => "last signal $s",
+                .None => "no signal sent",
+            }
+            write_stderr_line("interrupted: pid ${r.pid} (${r.name}) — $sig_info")
+        } else if !quiet {
+            let sig_str = match r.final_signal {
+                .Some(s) => s,
+                .None => "-",
+            }
+            let ports_str = join_str_vec(r.ports, ",")
+            let cmd = if full || r.cmdline.len() <= 60u64 {
+                if r.cmdline.len() > 0u64 { r.cmdline.clone() } else { r.name.clone() }
+            } else {
+                let cut = std.text.floor_char_boundary(r.cmdline, 57u64)
+                let h = r.cmdline[..cut]
+                "${h}..."
+            }
+            if report.dry_run {
+                write_stdout_line("would kill pid ${r.pid} (${r.name}) [$ports_str] $cmd")
+            } else if r.outcome == "signal_sent" {
+                write_stdout_line("sent $sig_str to pid ${r.pid} (${r.name}) [$ports_str]")
+            } else if r.outcome == "exited_before_signal" {
+                write_stdout_line("exited pid ${r.pid} (${r.name}) before signal")
+            } else {
+                write_stdout_line("killed pid ${r.pid} (${r.name}) via $sig_str in ${r.elapsed_ms}ms [$ports_str]")
+            }
+        }
+    }
+}
+
+priv fn format_proc_ports(pid: i32, ports_by_pid: Map<i32, Vec<PortBinding>>) -> Vec<str> {
+    let out: Vec<str> = []
+    if ports_by_pid.get_view(pid) is .Some(list) {
+        for b in list.view_of() {
+            if b.listening {
+                let label = format_port(b.proto, b.local_port)
+                if !out.contains(label) {
+                    out.push(label)
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn build_list_report(res: ListResolution, status: str) -> ListReportJson {
+    let procs: Vec<ListProcessJson> = Vec.with_capacity(res.processes.len())
+    for p in res.processes {
+        procs.push(ListProcessJson {
+            pid: p.pid,
+            ppid: p.ppid,
+            uid: p.uid,
+            name: p.name.clone(),
+            cmdline: p.cmdline.clone(),
+            state: p.state.as_str(),
+            rss_bytes: p.rss_bytes,
+            ports: format_proc_ports(p.pid, res.ports_by_pid),
+        })
+    }
+    ListReportJson {
+        version: 1u32,
+        command: "list",
+        status: status.clone(),
+        processes: procs,
+        unmatched: res.unmatched.clone(),
+        hidden_ports: res.hidden_ports.clone(),
+        inaccessible_count: res.inaccessible_count,
+    }
+}
+
+priv fn render_tree_node(
+    pid: i32,
+    prefix: str,
+    is_last: bool,
+    is_root: bool,
+    by_pid: Map<i32, ProcessInfo>,
+    children_map: Map<i32, Vec<i32>>,
+    ports_by_pid: Map<i32, Vec<PortBinding>>,
+    full: bool,
+    mut visited: Set<i32>,
+    mut out: str,
+) {
+    if !visited.insert(pid) {
+        return
+    }
+    let .Some(p) = by_pid.lookup(pid) else { return }
+    let pid_str = pad_left("${p.pid}", 7u64)
+    let uid_str = pad_left("${p.uid}", 5u64)
+    let rss_str = pad_left(format_rss(p.rss_bytes), 6u64)
+    let ports_str = pad_right(join_str_vec(format_proc_ports(p.pid, ports_by_pid), ","), 12u64)
+    let branch = if is_root {
+        ""
+    } else if is_last {
+        "└─ "
+    } else {
+        "├─ "
+    }
+    let cmd_str = format_cmd(p, full)
+    out.push("$pid_str | $uid_str | $rss_str | $ports_str | $prefix$branch$cmd_str\n")
+
+    let child_prefix = if is_root {
+        ""
+    } else if is_last {
+        "$prefix   "
+    } else {
+        "$prefix│  "
+    }
+    if children_map.get_view(pid) is .Some(kids) {
+        let kslice = kids.view_of()
+        for i in 0u64..kslice.len() {
+            let last_kid = i + 1u64 == kslice.len()
+            render_tree_node(
+                kslice[i],
+                child_prefix,
+                last_kid,
+                false,
+                by_pid,
+                children_map,
+                ports_by_pid,
+                full,
+                mut visited,
+                mut out,
+            )
+        }
+    }
+}
+
+pub fn emit_list_human(res: ListResolution, opts: ListOpts, status: str) needs { std.sys.Stdio } {
+    emit_warnings([], res.unmatched, res.hidden_ports, res.processes.len() > 0u64)
+
+    if status == "not_found" {
+        write_stderr_line("garrote: no matching processes found")
+        if res.inaccessible_count > 0u32 {
+            write_stderr_line("hint: ${res.inaccessible_count} processes inaccessible — retry with sudo")
+        }
+        return
+    }
+    if res.processes.len() == 0u64 {
+        return
+    }
+
+    if opts.tree {
+        let by_pid: Map<i32, ProcessInfo> = Map.new()
+        let children_map: Map<i32, Vec<i32>> = Map.new()
+        let present: Set<i32> = Set.new()
+        for p in res.processes {
+            let _ = present.insert(p.pid)
+            by_pid.insert(p.pid, p.clone())
+        }
+        for p in res.processes {
+            if present.contains(p.ppid) && p.ppid != p.pid {
+                let list = children_map.lookup(p.ppid) ?? []
+                list.push(p.pid)
+                children_map.insert(p.ppid, move list)
+            }
+        }
+        let out = std.text.with_capacity(512u64)
+        out.push("    PID |   UID |    RSS | PORTS        | CMD\n")
+        let visited: Set<i32> = Set.new()
+        for p in res.processes {
+            if !present.contains(p.ppid) || p.ppid == p.pid {
+                render_tree_node(
+                    p.pid,
+                    "",
+                    true,
+                    true,
+                    by_pid,
+                    children_map,
+                    res.ports_by_pid,
+                    opts.full,
+                    mut visited,
+                    mut out,
+                )
+            }
+        }
+        write_stdout(out)
+        return
+    }
+
+    let out = std.text.with_capacity(512u64)
+    out.push("    PID |    PPID |   UID |    RSS | PORTS        | CMD\n")
+    for p in res.processes {
+        let pid_str = pad_left("${p.pid}", 7u64)
+        let ppid_str = pad_left("${p.ppid}", 7u64)
+        let uid_str = pad_left("${p.uid}", 5u64)
+        let rss_str = pad_left(format_rss(p.rss_bytes), 6u64)
+        let ports_str = pad_right(join_str_vec(format_proc_ports(p.pid, res.ports_by_pid), ","), 12u64)
+        let cmd_str = format_cmd(p, opts.full)
+        out.push("$pid_str | $ppid_str | $uid_str | $rss_str | $ports_str | $cmd_str\n")
+    }
+    write_stdout(out)
+}
