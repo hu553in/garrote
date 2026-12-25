@@ -1,12 +1,12 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { SITE_META, renderNotFoundMarkdown } from '../content/agent-doc'
-import { negotiateAccept } from '../lib/accept'
+import { createFileRoute } from '@tanstack/react-router';
+
+import { renderNotFoundMarkdown, SITE_META } from '../content/agent-doc';
+import { negotiateAccept } from '../lib/accept';
 
 function buildNotFoundResponse(request: Request, isHead: boolean): Response {
-  const url = new URL(request.url)
+  const url = new URL(request.url);
   const wantsMarkdown =
-    url.pathname.endsWith('.md') ||
-    negotiateAccept(request.headers.get('accept')) === 'markdown'
+    url.pathname.endsWith('.md') || negotiateAccept(request.headers.get('accept')) === 'markdown';
 
   if (wantsMarkdown) {
     return new Response(isHead ? null : renderNotFoundMarkdown(SITE_META), {
@@ -16,7 +16,7 @@ function buildNotFoundResponse(request: Request, isHead: boolean): Response {
         Vary: 'Accept',
         Link: '</llms.txt>; rel="describedby"',
       },
-    })
+    });
   }
 
   const html = `<!doctype html>
@@ -44,7 +44,7 @@ function buildNotFoundResponse(request: Request, isHead: boolean): Response {
   </main>
 </body>
 </html>
-`
+`;
 
   return new Response(isHead ? null : html, {
     status: 404,
@@ -53,7 +53,7 @@ function buildNotFoundResponse(request: Request, isHead: boolean): Response {
       Vary: 'Accept',
       Link: '</llms.txt>; rel="describedby"',
     },
-  })
+  });
 }
 
 export const Route = createFileRoute('/$')({
@@ -63,4 +63,4 @@ export const Route = createFileRoute('/$')({
       HEAD: ({ request }) => buildNotFoundResponse(request, true),
     },
   },
-})
+});

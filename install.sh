@@ -19,41 +19,41 @@ need_cmd uname
 
 OS_RAW="$(uname -s)"
 case "$OS_RAW" in
-  Darwin) OS="macos" ;;
-  Linux)  OS="linux" ;;
-  *)      fail "unsupported operating system: $OS_RAW (supported: macOS, Linux)" ;;
+Darwin) OS="macos" ;;
+Linux) OS="linux" ;;
+*) fail "unsupported operating system: $OS_RAW (supported: macOS, Linux)" ;;
 esac
 
 ARCH_RAW="$(uname -m)"
 case "$ARCH_RAW" in
-  arm64|aarch64) ARCH="arm64" ;;
-  x86_64|amd64)  ARCH="x64" ;;
-  *)             fail "unsupported architecture: $ARCH_RAW" ;;
+arm64 | aarch64) ARCH="arm64" ;;
+x86_64 | amd64) ARCH="x64" ;;
+*) fail "unsupported architecture: $ARCH_RAW" ;;
 esac
 
 case "${OS}/${ARCH}" in
-  macos/arm64|linux/x64) ;;
-  *)
-    fail "prebuilt binaries currently target macos/arm64 and linux/x64 (detected ${OS}/${ARCH}); build from source with 'blood build garrote.main --release -o garrote'"
-    ;;
+macos/arm64 | linux/x64) ;;
+*)
+  fail "prebuilt binaries currently target macos/arm64 and linux/x64 (detected ${OS}/${ARCH}); build from source with 'blood build garrote.main --release -o garrote'"
+  ;;
 esac
 
 if [ -n "${GARROTE_VERSION:-}" ]; then
   case "$GARROTE_VERSION" in
-    v*) VERSION="$GARROTE_VERSION" ;;
-    *)  VERSION="v$GARROTE_VERSION" ;;
+  v*) VERSION="$GARROTE_VERSION" ;;
+  *) VERSION="v$GARROTE_VERSION" ;;
   esac
 else
   LATEST_URL="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest")" || fail "failed to resolve latest release"
   VERSION="${LATEST_URL##*/}"
   case "$VERSION" in
-    v*) ;;
-    *)  fail "could not determine latest version from '$LATEST_URL' (set GARROTE_VERSION=v0.1.0 explicitly)" ;;
+  v*) ;;
+  *) fail "could not determine latest version from '$LATEST_URL' (set GARROTE_VERSION=v0.1.0 explicitly)" ;;
   esac
 fi
 
 case "$VERSION" in
-  *[!0-9A-Za-z._-]*) fail "invalid version tag '$VERSION'" ;;
+*[!0-9A-Za-z._-]*) fail "invalid version tag '$VERSION'" ;;
 esac
 BASE_URL="https://github.com/$REPO/releases/download/$VERSION"
 
@@ -92,8 +92,8 @@ mv -f "$TMPDIR_INST/garrote" "$INSTALL_DIR/garrote"
 
 printf "Installed garrote %s to %s/garrote\n" "$VERSION" "$INSTALL_DIR"
 case ":${PATH:-}:" in
-  *":$INSTALL_DIR:"*) ;;
-  *)
-    printf "Note: %s is not in your PATH. Add it with:\n  export PATH=\"%s:\$PATH\"\n" "$INSTALL_DIR" "$INSTALL_DIR"
-    ;;
+*":$INSTALL_DIR:"*) ;;
+*)
+  printf "Note: %s is not in your PATH. Add it with:\n  export PATH=\"%s:\$PATH\"\n" "$INSTALL_DIR" "$INSTALL_DIR"
+  ;;
 esac

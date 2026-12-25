@@ -1,46 +1,46 @@
 @font-face {
-  font-family: "OpenMono Kinky";
-  src: url("/fonts/openmono-kinky-400.woff2") format("woff2");
+  font-family: 'OpenMono Kinky';
+  src: url('/fonts/openmono-kinky-400.woff2') format('woff2');
   font-weight: 400;
   font-style: normal;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "OpenMono Kinky";
-  src: url("/fonts/openmono-kinky-400i.woff2") format("woff2");
+  font-family: 'OpenMono Kinky';
+  src: url('/fonts/openmono-kinky-400i.woff2') format('woff2');
   font-weight: 400;
   font-style: italic;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "OpenMono Kinky";
-  src: url("/fonts/openmono-brand-700.woff2") format("woff2");
+  font-family: 'OpenMono Kinky';
+  src: url('/fonts/openmono-brand-700.woff2') format('woff2');
   font-weight: 700;
   font-style: normal;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "OpenMono Cond";
-  src: url("/fonts/openmono-cond-500.woff2") format("woff2");
+  font-family: 'OpenMono Cond';
+  src: url('/fonts/openmono-cond-500.woff2') format('woff2');
   font-weight: 500;
   font-style: normal;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Anton";
-  src: url("/fonts/anton.woff2") format("woff2");
+  font-family: Anton;
+  src: url('/fonts/anton.woff2') format('woff2');
   font-weight: 400;
   font-style: normal;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "OpenMono Kinky Fallback";
-  src: local("Menlo"), local("Consolas"), local("DejaVu Sans Mono"), local("Courier New");
+  font-family: 'OpenMono Kinky Fallback';
+  src: local('Menlo'), local('Consolas'), local('DejaVu Sans Mono'), local('Courier New');
   size-adjust: 99.66%;
   ascent-override: 92%;
   descent-override: 24%;
@@ -48,8 +48,8 @@
 }
 
 @font-face {
-  font-family: "OpenMono Cond Fallback";
-  src: local("Menlo"), local("Consolas"), local("Courier New");
+  font-family: 'OpenMono Cond Fallback';
+  src: local('Menlo'), local('Consolas'), local('Courier New');
   size-adjust: 87.2%;
   ascent-override: 92%;
   descent-override: 24%;
@@ -57,8 +57,8 @@
 }
 
 @font-face {
-  font-family: "Anton Fallback";
-  src: local("Impact"), local("Haettenschweiler"), local("Arial Narrow Bold");
+  font-family: 'Anton Fallback';
+  src: local('Impact'), local('Haettenschweiler'), local('Arial Narrow Bold');
   size-adjust: 98.9%;
   ascent-override: 98%;
   descent-override: 18%;
@@ -74,19 +74,18 @@
   --g-red-hover: #f23652;
   --g-red-bright: #ff4258;
   --g-red-active: #c0182f;
-  --g-ink-0: #ffffff;
+  --g-ink-0: #fff;
   --g-ink-1: #f2f2f2;
   --g-ink-lead: #e4e4e4;
   --g-ink-2: #8a8a8a;
   --g-ink-3: #686868;
-  --g-ink-4: #555555;
   --g-rule: #1d1d1d;
   --g-rule-strong: #302e2c;
-
-  --g-font-mono: "OpenMono Kinky", "OpenMono Kinky Fallback", "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --g-font-mono:
+    "OpenMono Kinky", "OpenMono Kinky Fallback", "IBM Plex Mono", ui-monospace, "SF Mono", menlo,
+    monospace;
   --g-font-cond: "OpenMono Cond", "OpenMono Cond Fallback", var(--g-font-mono);
-  --g-font-display: "Anton", "Anton Fallback", Impact, "Arial Narrow Bold", sans-serif;
-
+  --g-font-display: "Anton", "Anton Fallback", impact, "Arial Narrow Bold", sans-serif;
   --g-gutter: clamp(1rem, 4vw, 3rem);
   --g-max: 1200px;
   --g-rail: 260px;
@@ -104,7 +103,6 @@ html {
   color-scheme: dark;
   background-color: var(--g-void);
   color: var(--g-ink-1);
-  -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }
 
@@ -122,7 +120,7 @@ body {
   font-size: var(--g-fs);
   font-size-adjust: from-font;
   font-variant-ligatures: none;
-  font-feature-settings: "calt" 0;
+  font-feature-settings: 'calt' 0;
   line-height: var(--g-lh);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -144,7 +142,7 @@ code,
 pre {
   font-family: var(--g-font-mono);
   font-variant-ligatures: contextual common-ligatures;
-  font-feature-settings: "calt" 1;
+  font-feature-settings: 'calt' 1;
 }
 
 button {
@@ -269,11 +267,6 @@ button {
   transition: color 0.15s ease;
 }
 
-.topbar-nav a:hover,
-.topbar-nav a:focus-visible {
-  color: var(--g-ink-0);
-}
-
 .topbar-blood {
   color: var(--g-red);
 }
@@ -324,7 +317,7 @@ button {
   flex: none;
   block-size: clamp(2.9rem, 1.7rem + 5.2vw, 5.15rem);
   inline-size: auto;
-  filter: url(#garrote-ink);
+  filter: url('#garrote-ink');
 }
 
 .hero-wordmark {
@@ -336,7 +329,7 @@ button {
   letter-spacing: 0.015em;
   text-transform: uppercase;
   color: var(--g-red);
-  filter: url(#garrote-ink);
+  filter: url('#garrote-ink');
 }
 
 .hero-lead {
@@ -350,7 +343,8 @@ button {
 
 /* Organic crimson ink stamps with 4 unique displacement seeds */
 .ink-stamp {
-  --stamp-filter: url(#stamp-ink-1);
+  --stamp-filter: url("#stamp-ink-1");
+
   position: relative;
   display: inline-block;
   z-index: 0;
@@ -367,21 +361,21 @@ button {
 }
 
 .ink-stamp:nth-of-type(4n + 2) {
-  --stamp-filter: url(#stamp-ink-2);
+  --stamp-filter: url("#stamp-ink-2");
 }
 
 .ink-stamp:nth-of-type(4n + 3) {
-  --stamp-filter: url(#stamp-ink-3);
+  --stamp-filter: url("#stamp-ink-3");
 }
 
 .ink-stamp:nth-of-type(4n + 4) {
-  --stamp-filter: url(#stamp-ink-4);
+  --stamp-filter: url("#stamp-ink-4");
 }
 
 .ink-stamp::before {
-  content: "";
+  content: '';
   position: absolute;
-  inset: -1px -1px;
+  inset: -1px;
   z-index: -1;
   background-color: var(--g-red);
   border-radius: 2px;
@@ -440,8 +434,7 @@ a.ink-stamp:active::before {
   flex-wrap: nowrap;
   align-items: baseline;
   gap: 1.5rem;
-  overflow-x: auto;
-  overflow-y: hidden;
+  overflow: auto hidden;
   scrollbar-width: none;
   scroll-snap-type: inline proximity;
   min-inline-size: 0;
@@ -471,17 +464,17 @@ a.ink-stamp:active::before {
   color: var(--g-ink-lead);
 }
 
-.tab-btn[aria-selected="true"] {
+.tab-btn[aria-selected='true'] {
   color: var(--g-ink-0);
 }
 
 /* Shape-based border indicator (preserved in forced-colors mode) */
-.tab-btn[aria-selected="true"]::after {
-  content: "";
+.tab-btn[aria-selected='true']::after {
+  content: '';
   position: absolute;
-  inset: auto 0 0 0;
+  inset: auto 0 0;
   border-block-end: 2px solid var(--g-red);
-  filter: url(#stamp-ink-1);
+  filter: url('#stamp-ink-1');
 }
 
 .tab-panel-shell {
@@ -510,7 +503,9 @@ a.ink-stamp:active::before {
   border-block: 1px solid var(--g-rule);
   background-color: var(--g-surface);
   padding: 1.05rem 1.15rem;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease;
 }
 
 .install-panel-inner:hover {
@@ -586,11 +581,6 @@ a.ink-stamp:active::before {
   transition: color 0.15s ease;
 }
 
-.install-links a:hover,
-.install-links a:focus-visible {
-  color: var(--g-ink-0);
-}
-
 /* Tactile copy button + external status region */
 .copy-wrap {
   position: relative;
@@ -613,7 +603,10 @@ a.ink-stamp:active::before {
   color: var(--g-ink-2);
   border: 1px solid var(--g-rule-strong);
   background-color: var(--g-ground);
-  transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+  transition:
+    color 0.15s ease,
+    border-color 0.15s ease,
+    background-color 0.15s ease;
 }
 
 .copy-btn:hover,
@@ -761,33 +754,21 @@ a.ink-stamp:active::before {
   display: block;
   inline-size: 100%;
   block-size: 0.85rem;
-  background: repeating-linear-gradient(
-    -45deg,
-    #1d1d1d 0 2px,
-    transparent 2px 6px
-  );
-  border: 1px solid #222222;
+  background: repeating-linear-gradient(-45deg, #1d1d1d 0 2px, transparent 2px 6px);
+  border: 1px solid #222;
 }
 
 .bench-fill {
   display: block;
   block-size: 100%;
-  background: repeating-linear-gradient(
-      135deg,
-      rgba(10, 10, 10, 0.22) 0 1px,
-      transparent 1px 3px
-    ),
+  background:
+    repeating-linear-gradient(135deg, rgb(10 10 10 / 22%) 0 1px, transparent 1px 3px),
     linear-gradient(90deg, #b8162e 0%, #dc1f3a 78%, #e8324c 100%);
-  filter: url(#stamp-ink-1);
+  filter: url('#stamp-ink-1');
 }
 
 .bench-fill-slow {
-  background: repeating-linear-gradient(
-    -45deg,
-    #454545,
-    #454545 2px,
-    #161616 2px 5px
-  );
+  background: repeating-linear-gradient(-45deg, #454545, #454545 2px, #161616 2px 5px);
   filter: none;
 }
 
@@ -846,45 +827,6 @@ a.ink-stamp:active::before {
   margin-block: 0.9rem 1.1rem;
   font-size: 0.75rem;
   color: var(--g-ink-3);
-}
-
-.spec-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.8125rem;
-}
-
-.spec-table th {
-  text-align: start;
-  font-weight: 400;
-  font-size: 0.75rem;
-  color: var(--g-ink-3);
-  border-block-end: 1px solid var(--g-rule);
-  padding: 0.45rem 0.85rem 0.45rem 0;
-}
-
-.spec-table td {
-  border-block-end: 1px solid #161616;
-  padding: 0.55rem 0.85rem 0.55rem 0;
-  color: var(--g-ink-2);
-  vertical-align: top;
-}
-
-.spec-table td:first-child {
-  white-space: nowrap;
-}
-
-.spec-table tr[data-active="true"] td {
-  color: var(--g-ink-0);
-}
-
-.spec-table tr[data-active="true"] td:first-child {
-  color: var(--g-red-bright);
-}
-
-.spec-table code {
-  color: inherit;
-  overflow-wrap: anywhere;
 }
 
 /* --------------------------------------------------------------------------
@@ -993,14 +935,14 @@ a.ink-stamp:active::before {
   color: var(--g-ink-lead);
 }
 
-.bleed-step-btn[aria-pressed="true"] {
+.bleed-step-btn[aria-pressed='true'] {
   color: var(--g-ink-0);
 }
 
-.bleed-step-btn[aria-pressed="true"]::after {
-  content: "";
+.bleed-step-btn[aria-pressed='true']::after {
+  content: '';
   position: absolute;
-  inset: auto 0 0 0;
+  inset: auto 0 0;
   border-block-end: 2px solid var(--g-red);
 }
 
@@ -1012,7 +954,9 @@ a.ink-stamp:active::before {
   text-transform: uppercase;
   color: var(--g-red-bright);
   border: 1px solid var(--g-rule-strong);
-  transition: color 0.15s ease, border-color 0.15s ease;
+  transition:
+    color 0.15s ease,
+    border-color 0.15s ease;
 }
 
 .bleed-play-btn:hover,
@@ -1050,6 +994,7 @@ a.ink-stamp:active::before {
 }
 
 .bleed-caption {
+  display: block;
   margin: 0;
   min-block-size: 2.5em;
   color: var(--g-ink-lead);
@@ -1151,11 +1096,6 @@ a.ink-stamp:active::before {
   transition: color 0.15s ease;
 }
 
-.footer-links a:hover,
-.footer-links a:focus-visible {
-  color: var(--g-ink-0);
-}
-
 .footer-links .footer-blood {
   color: var(--g-red);
 }
@@ -1165,47 +1105,19 @@ a.ink-stamp:active::before {
   color: var(--g-red-hover);
 }
 
-/* --------------------------------------------------------------------------
- * 404 Page
- * -------------------------------------------------------------------------- */
-.not-found {
-  padding-block: clamp(4rem, 10vw, 7rem);
-  max-width: 60ch;
-}
-
-.not-found h1 {
-  margin: 0 0 1rem;
-  font-family: var(--g-font-display);
-  font-weight: 400;
-  font-size: clamp(2.5rem, 1.5rem + 4vw, 4rem);
-  letter-spacing: 0.02em;
-  color: var(--g-red);
-  filter: url(#garrote-ink);
-}
-
-.not-found p {
-  margin: 0 0 1.25rem;
-  color: var(--g-ink-2);
-}
-
-.not-found-links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 1.25rem;
-}
-
-.not-found-links a {
-  color: var(--g-red);
-}
-
-.not-found-links a:hover {
+.topbar-nav a:hover,
+.topbar-nav a:focus-visible,
+.install-links a:hover,
+.install-links a:focus-visible,
+.footer-links a:hover,
+.footer-links a:focus-visible {
   color: var(--g-ink-0);
 }
 
 /* --------------------------------------------------------------------------
  * Responsive Breakpoints (zero horizontal overflow down to 320px)
  * -------------------------------------------------------------------------- */
-@media (max-width: 980px) {
+@media (width <= 980px) {
   .band {
     grid-template-columns: minmax(0, 1fr);
     gap: 1.5rem;
@@ -1217,7 +1129,7 @@ a.ink-stamp:active::before {
   }
 }
 
-@media (max-width: 720px) {
+@media (width <= 720px) {
   .guardrails-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1232,7 +1144,7 @@ a.ink-stamp:active::before {
   }
 }
 
-@media (max-width: 480px) {
+@media (width <= 480px) {
   .tablist {
     gap: 1.05rem;
   }
@@ -1286,7 +1198,7 @@ a.ink-stamp:active::before {
     border: 1px solid CanvasText;
   }
 
-  .tab-btn[aria-selected="true"]::after {
+  .tab-btn[aria-selected='true']::after {
     filter: none;
     border-block-end-color: Highlight;
   }
@@ -1315,7 +1227,7 @@ a.ink-stamp:active::before {
   line-height: 1;
   letter-spacing: 0.02em;
   color: var(--g-red);
-  filter: url(#garrote-ink);
+  filter: url('#garrote-ink');
   font-variant-numeric: tabular-nums;
 }
 
@@ -1352,7 +1264,7 @@ a.ink-stamp:active::before {
   font-variant-numeric: tabular-nums;
 }
 
-@media (max-width: 640px) {
+@media (width <= 640px) {
   .bench-single-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

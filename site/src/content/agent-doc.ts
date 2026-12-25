@@ -1,43 +1,43 @@
-import metaRaw from '../data/meta.json'
-import benchmarksRaw from '../data/benchmarks.json'
+import benchmarksRaw from '../data/benchmarks.json';
+import metaRaw from '../data/meta.json';
 import {
+  type BenchmarkData,
   formatMetric,
   formatMultiplier,
   normalizeBenchmarks,
-  type BenchmarkData,
   type SiteMeta,
-} from '../lib/benchmarks'
+} from '../lib/benchmarks';
 
-export const SITE_META: SiteMeta = metaRaw as SiteMeta
-export const BENCHMARK_DATA: BenchmarkData = normalizeBenchmarks(benchmarksRaw)
+export const SITE_META: SiteMeta = metaRaw;
+export const BENCHMARK_DATA: BenchmarkData = normalizeBenchmarks(benchmarksRaw);
 
 export function getHomebrewInstallCommand(meta: SiteMeta = SITE_META): string {
-  return `brew install ${meta.homebrewFormula}`
+  return `brew install ${meta.homebrewFormula}`;
 }
 
 export function getShellInstallCommand(meta: SiteMeta = SITE_META): string {
-  const base = meta.siteUrl.replace(/\/$/, '')
-  return `curl -fsSL ${base}/install.sh | sh`
+  const base = meta.siteUrl.replace(/\/$/u, '');
+  return `curl -fsSL ${base}/install.sh | sh`;
 }
 
 export function getAgentInstallPrompt(meta: SiteMeta = SITE_META): string {
-  const base = meta.siteUrl.replace(/\/$/, '')
-  return `Install garrote (\`${getHomebrewInstallCommand(meta)}\` or \`${getShellInstallCommand(meta)}\`) and use \`garrote :PORT\` or \`garrote --dry-run --json\` instead of lsof/kill when freeing ports or stopping stuck dev servers. Read ${base}/llms.txt for the CLI contract.`
+  const base = meta.siteUrl.replace(/\/$/u, '');
+  return `Install garrote (\`${getHomebrewInstallCommand(meta)}\` or \`${getShellInstallCommand(meta)}\`) and use \`garrote :PORT\` or \`garrote --dry-run --json\` instead of lsof/kill when freeing ports or stopping stuck dev servers. Read ${base}/llms.txt for the CLI contract.`;
 }
 
 function escapeMarkdownTableCell(value: string): string {
-  return value.replace(/\|/g, '\\|')
+  return value.replaceAll('|', '\\|');
 }
 
 export interface CliShowcaseExample {
-  id: 'port' | 'tree' | 'list' | 'json'
-  label: string
-  command: string
-  summary: string
+  id: 'port' | 'tree' | 'list' | 'json';
+  label: string;
+  command: string;
+  summary: string;
   lines: ReadonlyArray<{
-    text: string
-    tone?: 'dim' | 'hi' | 'red'
-  }>
+    text: string;
+    tone?: 'dim' | 'hi' | 'red';
+  }>;
 }
 
 export const CLI_SHOWCASE_EXAMPLES: readonly CliShowcaseExample[] = [
@@ -87,8 +87,7 @@ export const CLI_SHOWCASE_EXAMPLES: readonly CliShowcaseExample[] = [
     id: 'list',
     label: 'list',
     command: 'garrote list --ports',
-    summary:
-      'Read-only inspection via direct libproc and /proc reads. Never invokes lsof or ps.',
+    summary: 'Read-only inspection via direct libproc and /proc reads. Never invokes lsof or ps.',
     lines: [
       {
         text: '    PID |    PPID |   UID |    RSS | PORTS        | CMD',
@@ -138,12 +137,12 @@ export const CLI_SHOWCASE_EXAMPLES: readonly CliShowcaseExample[] = [
       { text: '}', tone: 'dim' },
     ],
   },
-]
+];
 
 export interface GuardrailItem {
-  title: string
-  description: string
-  proof: string
+  title: string;
+  description: string;
+  proof: string;
 }
 
 export const GUARDRAIL_ITEMS: readonly GuardrailItem[] = [
@@ -151,8 +150,7 @@ export const GUARDRAIL_ITEMS: readonly GuardrailItem[] = [
     title: 'PID <= 1 & kernel blocked',
     description:
       'POSIX kill(0) and kill(-1) nuke your entire session, and Blood integer conversions wrap silently. Range-checked twice: at parse time (exit 2) and directly before kill(2) (exit 3), even under --force.',
-    proof:
-      "garrote 1  ->  exit 2 (refused pid '1': must be in range 2..2147483647)",
+    proof: "garrote 1  ->  exit 2 (refused pid '1': must be in range 2..2147483647)",
   },
   {
     title: 'Self, shell & agent ancestors protected',
@@ -172,10 +170,10 @@ export const GUARDRAIL_ITEMS: readonly GuardrailItem[] = [
       'Reports owner uid on EPERM and reads /proc/net/tcp uid on Linux to tell you when a port is listening under root rather than falsely claiming not found.',
     proof: 'port :80 is listening (uid=0), PID hidden — retry with sudo (exit 3)',
   },
-]
+];
 
 export function renderLlmsTxt(meta: SiteMeta = SITE_META): string {
-  const base = meta.siteUrl.replace(/\/$/, '')
+  const base = meta.siteUrl.replace(/\/$/u, '');
   return `# Garrote
 
 > Fast native process and port killer written in Blood (v${meta.toolchain}). Direct libproc and /proc syscalls, graceful --bleed escalation (SIGINT -> SIGTERM -> SIGKILL), safe --tree kill, ancestor guardrails, and a stable --json v1 contract for humans and coding agents.
@@ -200,20 +198,20 @@ Current version: v${meta.version} (early pre-alpha, ${meta.platforms}).
 - Preview kill plan without sending signals: \`garrote --dry-run --json :3000\`
 - Kill a process tree non-interactively: \`garrote --tree --yes node\`
 - Fire-and-forget reload signal: \`garrote -s HUP nginx\`
-`
+`;
 }
 
 export function renderIndexMarkdown(
   meta: SiteMeta = SITE_META,
-  benchmarks: BenchmarkData = BENCHMARK_DATA,
+  benchmarks: BenchmarkData = BENCHMARK_DATA
 ): string {
-  const base = meta.siteUrl.replace(/\/$/, '')
+  const base = meta.siteUrl.replace(/\/$/u, '');
 
   const benchmarkSection = benchmarks.measured
     ? benchmarks.categories
-        .filter((cat) => cat.rows.length > 0)
-        .map((cat) => {
-          const hasComparison = cat.rows.some((r) => r.rivalValue !== null)
+        .filter(cat => cat.rows.length > 0)
+        .map(cat => {
+          const hasComparison = cat.rows.some(r => r.rivalValue !== null);
           if (hasComparison) {
             const lines = [
               `### ${cat.label.toUpperCase()}`,
@@ -223,23 +221,29 @@ export function renderIndexMarkdown(
               `| Baseline | garrote | Baseline time | Speedup |`,
               `| --- | --- | --- | --- |`,
               ...cat.rows
-                .filter((row) => row.rivalValue !== null)
+                .filter(row => row.rivalValue !== null)
                 .map(
-                  (row) =>
-                    `| \`${escapeMarkdownTableCell(row.rival!)}\` | ${formatMetric(row.garroteValue, row.unit)} | ${formatMetric(row.rivalValue!, row.unit)} | ${formatMultiplier(row.speedup, cat.lowerIsBetter)} |`,
+                  row =>
+                    `| \`${escapeMarkdownTableCell(row.rival!)}\` | ${formatMetric(row.garroteValue, row.unit)} | ${formatMetric(row.rivalValue!, row.unit)} | ${formatMultiplier(row.speedup, cat.lowerIsBetter)} |`
                 ),
-            ]
-            return lines.join('\n')
+            ];
+            return lines.join('\n');
           }
-          const row = cat.rows[0]!
+          const row = cat.rows[0]!;
           const detail =
-            row.bytes !== undefined
-              ? `${(row.bytes / (1024 * 1024)).toFixed(2)} MiB (${row.bytes.toLocaleString('en-US')} bytes)`
-              : `${formatMetric(row.garroteValue, row.unit)} mean${row.stddev !== undefined ? ` (± ${row.stddev.toFixed(2)} ${row.unit})` : ''}${row.median !== undefined ? `, ${formatMetric(row.median, row.unit)} median` : ''}`
-          return [`### ${cat.label.toUpperCase()}`, '', cat.headline, '', `- \`${row.label}\`: **${detail}**`].join('\n')
+            row.bytes === undefined
+              ? `${formatMetric(row.garroteValue, row.unit)} mean${row.stddev === undefined ? '' : ` (± ${row.stddev.toFixed(2)} ${row.unit})`}${row.median === undefined ? '' : `, ${formatMetric(row.median, row.unit)} median`}`
+              : `${(row.bytes / (1024 * 1024)).toFixed(2)} MiB (${row.bytes.toLocaleString('en-US')} bytes)`;
+          return [
+            `### ${cat.label.toUpperCase()}`,
+            '',
+            cat.headline,
+            '',
+            `- \`${row.label}\`: **${detail}**`,
+          ].join('\n');
         })
         .join('\n\n')
-    : `${benchmarks.note}\n\nMethodology and scripts: [bench/](${meta.repoUrl}/tree/main/bench)`
+    : `${benchmarks.note}\n\nMethodology and scripts: [bench/](${meta.repoUrl}/tree/main/bench)`;
 
   return `# Garrote
 
@@ -338,7 +342,7 @@ Multiple targets are resolved and deduplicated by \`(pid, start_token)\`.
 
 ## Guardrails (Zero Footguns)
 
-${GUARDRAIL_ITEMS.map((item) => `- **${item.title}:** ${item.description} (\`${item.proof}\`)`).join('\n')}
+${GUARDRAIL_ITEMS.map(item => `- **${item.title}:** ${item.description} (\`${item.proof}\`)`).join('\n')}
 
 ## JSON Contract (v1)
 
@@ -436,10 +440,10 @@ ${benchmarkSection}
 - [Install Script (/install.sh)](${base}/install.sh)
 - [GitHub](${meta.repoUrl})
 - [Blood Programming Language](${meta.bloodUrl})
-`
+`;
 }
 
 export function renderNotFoundMarkdown(meta: SiteMeta = SITE_META): string {
-  const base = meta.siteUrl.replace(/\/$/, '')
-  return `# Not found\n\nSee [Garrote index](${base}/llms.txt).\n`
+  const base = meta.siteUrl.replace(/\/$/u, '');
+  return `# Not found\n\nSee [Garrote index](${base}/llms.txt).\n`;
 }

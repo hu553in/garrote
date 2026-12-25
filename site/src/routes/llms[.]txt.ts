@@ -1,10 +1,11 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { SITE_META, renderLlmsTxt } from '../content/agent-doc'
+import { createFileRoute } from '@tanstack/react-router';
+
+import { renderLlmsTxt, SITE_META } from '../content/agent-doc';
 
 const HEADERS = {
   'Content-Type': 'text/markdown; charset=utf-8',
   Link: '</llms.txt>; rel="describedby"',
-}
+};
 
 export const Route = createFileRoute('/llms.txt')({
   server: {
@@ -17,4 +18,4 @@ export const Route = createFileRoute('/llms.txt')({
       HEAD: () => new Response(null, { status: 200, headers: HEADERS }),
     },
   },
-})
+});

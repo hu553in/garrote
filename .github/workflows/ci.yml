@@ -1,0 +1,242 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*.*.*'
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: site/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: site/package.json
+      - uses: hu553in/repo-ops/.github/actions/setup-tools@main
+        with:
+          lefthook: 'true'
+          shfmt: 'true'
+      - uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun|${{ runner.os }}|${{ hashFiles('site/bun.lock') }}
+          restore-keys: |
+            bun|${{ runner.os }}|
+      - run: make install-deps
+      - run: make lint check-site check-vulns test-site build-site
+      - run: lefthook validate && actionlint
+
+  blood:
+    name: Blood (${{ matrix.os }}-${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            os: macos
+            arch: arm64
+          - runner: ubuntu-latest
+            os: linux
+            arch: x64
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Ensure Clang on Linux
+        if: matrix.os == 'linux'
+        run: |
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y clang
+          fi
+          clang --version
+      - name: Install Blood toolchain
+        run: |
+          toolchain="$(awk -F'"' '/^[[:space:]]*toolchain:/ { print $2; exit }' package.blood)"
+          test -n "$toolchain"
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" toolchain install "$toolchain"
+          "$HOME/.blood/bin/blood" toolchain default "$toolchain"
+          "$HOME/.blood/bin/blood" --version
+      - run: make check-blood test-blood test-e2e
+      - name: Verify release binary and package archive
+        if: github.ref_type == 'tag'
+        env:
+          VERSION: ${{ github.ref_name }}
+          MATRIX_OS: ${{ matrix.os }}
+          MATRIX_ARCH: ${{ matrix.arch }}
+        run: |
+          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "error: invalid release tag '$VERSION'" >&2
+            exit 1
+          fi
+          chmod +x garrote
+          BUILT_VERSION="$(./garrote --version)"
+          EXPECTED_VERSION="garrote ${VERSION#v}"
+          echo "$BUILT_VERSION"
+          if [ "$BUILT_VERSION" != "$EXPECTED_VERSION" ]; then
+            echo "error: binary version mismatch: expected '$EXPECTED_VERSION', got '$BUILT_VERSION'" >&2
+            exit 1
+          fi
+          if [ "$MATRIX_OS" = "macos" ]; then
+            codesign -v ./garrote
+          fi
+          ARCHIVE="garrote-${VERSION}-${MATRIX_OS}-${MATRIX_ARCH}.tar.gz"
+          tar -czf "$ARCHIVE" garrote LICENSE
+          ls -lh "$ARCHIVE"
+      - if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: garrote-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
+          path: garrote-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+          archive: false
+
+  release:
+    needs: [site, blood]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: release-notes
+        uses: hu553in/repo-ops/.github/actions/release-notes@main
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: garrote-*.tar.gz
+          merge-multiple: true
+          path: dist
+          skip-decompress: true
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist
+          sha256sum garrote-*.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v3
+        with:
+          body_path: ${{ steps.release-notes.outputs.changelog }}
+          fail_on_unmatched_files: true
+          files: |
+            dist/garrote-*.tar.gz
+            dist/SHA256SUMS.txt
+
+  homebrew:
+    needs: release
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Download published SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          mkdir -p dist
+          gh release download "$VERSION" --repo "$REPO" -p SHA256SUMS.txt -D dist
+          cat dist/SHA256SUMS.txt
+      - name: Open hu553in/homebrew-tap formula PR
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          : "${GH_TOKEN:?Set the HOMEBREW_TAP_TOKEN secret}"
+          MAC_TAR="garrote-${VERSION}-macos-arm64.tar.gz"
+          LIN_TAR="garrote-${VERSION}-linux-x64.tar.gz"
+          MAC_SHA="$(awk -v f="$MAC_TAR" '$2 == f { print $1 }' dist/SHA256SUMS.txt)"
+          LIN_SHA="$(awk -v f="$LIN_TAR" '$2 == f { print $1 }' dist/SHA256SUMS.txt)"
+          test -n "$MAC_SHA" && test -n "$LIN_SHA"
+
+          TAP_REPO="hu553in/homebrew-tap"
+          BRANCH="bump-garrote-${VERSION}"
+          TITLE="chore: bump garrote to ${VERSION}"
+
+          gh auth setup-git
+          gh repo clone "$TAP_REPO" tap -- --depth 1
+          cd tap
+          git checkout -B "$BRANCH"
+          mkdir -p Formula
+          cat > Formula/garrote.rb <<EOF
+          class Garrote < Formula
+            desc "Native process and port killer written in Blood"
+            homepage "https://garrote.hu553in.dev"
+            license "MIT"
+
+            livecheck do
+              skip "Updated by garrote release workflow"
+            end
+
+            on_macos do
+              on_arm do
+                url "https://github.com/hu553in/garrote/releases/download/${VERSION}/${MAC_TAR}"
+                sha256 "${MAC_SHA}"
+              end
+            end
+
+            on_linux do
+              on_intel do
+                url "https://github.com/hu553in/garrote/releases/download/${VERSION}/${LIN_TAR}"
+                sha256 "${LIN_SHA}"
+              end
+            end
+
+            def install
+              bin.install "garrote"
+            end
+
+            test do
+              assert_match version.to_s, shell_output("#{bin}/garrote --version")
+            end
+          end
+          EOF
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/garrote.rb
+          if git diff --cached --quiet; then
+            echo "Formula/garrote.rb is already up to date"
+            exit 0
+          fi
+
+          git commit -m "$TITLE"
+          expected_oid="$(git ls-remote --heads origin "refs/heads/${BRANCH}" | awk '{print $1}')"
+          git push --force-with-lease="refs/heads/${BRANCH}:${expected_oid}" origin "HEAD:refs/heads/${BRANCH}"
+
+          pr_number="$(gh pr list --repo "$TAP_REPO" --head "$BRANCH" --state open --json number --jq '.[0].number // ""')"
+          if [ -z "$pr_number" ]; then
+            gh pr create \
+              --repo "$TAP_REPO" \
+              --base main \
+              --head "$BRANCH" \
+              --title "$TITLE" \
+              --body "Automated Homebrew formula update for garrote ${VERSION}." \
+              --assignee hu553in
+          else
+            gh pr edit "$pr_number" --repo "$TAP_REPO" --title "$TITLE" --add-assignee hu553in
+          fi

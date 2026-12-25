@@ -135,7 +135,7 @@ wait "$DISC_PID" 2>/dev/null || true
 DISC_PID=""
 
 # 2. PORT KILL benchmark (fire-and-forget dispatch latency; exit + rebind verified per sample via --conclude)
-cat > "$TMPDIR_BENCH/prep_server.py" <<'PY'
+cat >"$TMPDIR_BENCH/prep_server.py" <<'PY'
 import json, os, signal, socket, subprocess, sys, time
 
 port = int(sys.argv[1])
@@ -298,7 +298,7 @@ if lsof_pids != [p.pid] or not g_ok or g_pids != [p.pid] or g_hidden:
     sys.exit(1)
 PY
 
-cat > "$TMPDIR_BENCH/conclude_server.py" <<'PY'
+cat >"$TMPDIR_BENCH/conclude_server.py" <<'PY'
 import os, signal, socket, subprocess, sys, time
 
 port = int(sys.argv[1])
@@ -368,7 +368,7 @@ if not rebound:
     sys.exit(1)
 PY
 
-cat > "$TMPDIR_BENCH/clean_server.py" <<'PY'
+cat >"$TMPDIR_BENCH/clean_server.py" <<'PY'
 import os, signal, subprocess, sys
 
 pid_file = sys.argv[1]

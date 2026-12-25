@@ -1,16 +1,13 @@
-import {
-  HeadContent,
-  Outlet,
-  Scripts,
-  createRootRoute,
-} from '@tanstack/react-router'
-import { SITE_META } from '../content/agent-doc'
-import appCss from '../styles/garrote.css?url'
+import { createRootRoute, HeadContent, Outlet, Scripts } from '@tanstack/react-router';
 
-const CANONICAL_URL = `${SITE_META.siteUrl.replace(/\/$/, '')}/`
-const PAGE_TITLE = 'Garrote — fast process and port killer, written in Blood'
+import { SITE_META } from '../content/agent-doc';
+
+import appCss from '../styles/garrote.css?url';
+
+const CANONICAL_URL = `${SITE_META.siteUrl.replace(/\/$/u, '')}/`;
+const PAGE_TITLE = 'Garrote — fast process and port killer, written in Blood';
 const PAGE_DESCRIPTION =
-  'A stupidly fast native process and port killer written in Blood. Graceful --bleed escalation (SIGINT -> SIGTERM -> SIGKILL), safe --tree kill, ancestor guardrails, and --json v1.'
+  'A stupidly fast native process and port killer written in Blood. Graceful --bleed escalation (SIGINT -> SIGTERM -> SIGKILL), safe --tree kill, ancestor guardrails, and --json v1.';
 
 export const Route = createRootRoute({
   head: () => ({
@@ -66,11 +63,11 @@ export const Route = createRootRoute({
     ],
   }),
   component: RootDocument,
-})
+});
 
 function RootDocument() {
   return (
-    <html lang="en">
+    <html lang='en'>
       <head>
         <HeadContent />
       </head>
@@ -79,5 +76,5 @@ function RootDocument() {
         <Scripts />
       </body>
     </html>
-  )
+  );
 }
