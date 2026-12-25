@@ -395,19 +395,35 @@ time.sleep(30)
     helper_src = os.path.join(tmpdir, "sleeper.c")
     helper_bin = os.path.join(tmpdir, "sleeper")
     with open(helper_src, "w") as hf:
-        hf.write("#include <unistd.h>\nint main(void) { pause(); return 0; }\n")
+        hf.write(
+            "#include <string.h>\n"
+            "#include <unistd.h>\n"
+            "int main(int argc, char **argv) {\n"
+            "    if (argc == 3 && strcmp(argv[1], \"--reexec-empty-argv0\") == 0) {\n"
+            "        char *child_argv[] = {\"\", argv[2], NULL};\n"
+            "        execv(argv[0], child_argv);\n"
+            "        _exit(127);\n"
+            "    }\n"
+            "    if (argc >= 1 && argv[0][0] == '\\0') {\n"
+            "        if (write(1, \"ok\\n\", 3) < 0) {\n"
+            "            _exit(126);\n"
+            "        }\n"
+            "    }\n"
+            "    pause();\n"
+            "    return 0;\n"
+            "}\n"
+        )
     subprocess.check_call([cc_bin, "-O0", helper_src, "-o", helper_bin])
 
     canary_env = {"PATH": "/usr/bin:/bin", "GARROTE_SECRET_CANARY": "leak_check"}
     p10 = subprocess.Popen(
-        ["", "garrote_empty_argv0_marker"],
-        executable=helper_bin,
+        [helper_bin, "--reexec-empty-argv0", "garrote_empty_argv0_marker"],
         env=canary_env,
-        stdout=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     )
     children.append(p10)
-    time.sleep(0.08)
+    assert p10.stdout is not None and p10.stdout.readline() == b"ok\n", "empty-argv0 helper failed to re-exec"
     r10 = run_garrote("list", "--json", f"pid:{p10.pid}")
     assert r10.returncode == 0, f"empty argv0 rc={r10.returncode} out={r10.stdout} err={r10.stderr}"
     assert "GARROTE_SECRET_CANARY" not in r10.stdout, f"ENVP LEAKED: {r10.stdout}"
