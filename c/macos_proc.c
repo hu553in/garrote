@@ -132,75 +132,107 @@ static char *read_name(pid_t pid, const struct proc_bsdinfo *bsd, size_t *out_le
     return dup_bytes(bsd->pbi_comm, clen);
 }
 
-static char *read_cmdline(pid_t pid, char **scratch, size_t *scratch_cap, size_t *out_len) {
+static size_t query_argmax(void) {
+    int mib[2] = { CTL_KERN, KERN_ARGMAX };
+    int argmax = 0;
+    size_t len = sizeof(argmax);
+    if (sysctl(mib, 2, &argmax, &len, NULL, 0) == 0 && argmax > 0) {
+        size_t val = (size_t)argmax;
+        if (val > 4u * 1024u * 1024u) {
+            val = 4u * 1024u * 1024u;
+        }
+        if (val >= 65536u) {
+            return val;
+        }
+    }
+    return 262144u;
+}
+
+static char *read_cmdline(
+    pid_t pid,
+    const struct proc_bsdinfo *bsd,
+    size_t max_cap,
+    char **scratch,
+    size_t *scratch_cap,
+    size_t *out_len
+) {
     *out_len = 0;
     int mib[3] = { CTL_KERN, KERN_PROCARGS2, pid };
     if (*scratch_cap == 0) {
-        *scratch_cap = 65536;
-        *scratch = (char *)malloc(*scratch_cap);
+        size_t init_cap = max_cap < 65536u ? max_cap : 65536u;
+        *scratch = (char *)malloc(init_cap);
         if (!*scratch) {
-            *scratch_cap = 0;
             return dup_bytes("", 0);
         }
+        *scratch_cap = init_cap;
     }
     size_t size = *scratch_cap;
-    if (sysctl(mib, 3, *scratch, &size, NULL, 0) != 0) {
-        if (errno != ENOMEM) {
-            return dup_bytes("", 0);
-        }
-        size = 0;
-        if (sysctl(mib, 3, NULL, &size, NULL, 0) != 0 || size < sizeof(int32_t)) {
-            return dup_bytes("", 0);
-        }
-        char *grown = (char *)realloc(*scratch, size);
-        if (!grown) {
-            return dup_bytes("", 0);
-        }
-        *scratch = grown;
-        *scratch_cap = size;
-        if (sysctl(mib, 3, *scratch, &size, NULL, 0) != 0) {
-            return dup_bytes("", 0);
+    int ret = sysctl(mib, 3, *scratch, &size, NULL, 0);
+    if ((ret != 0 && errno == ENOMEM) || (ret == 0 && size >= *scratch_cap)) {
+        if (*scratch_cap < max_cap) {
+            char *grown = (char *)realloc(*scratch, max_cap);
+            if (!grown) {
+                return dup_bytes("", 0);
+            }
+            *scratch = grown;
+            *scratch_cap = max_cap;
+            size = *scratch_cap;
+            ret = sysctl(mib, 3, *scratch, &size, NULL, 0);
         }
     }
-    if (size < sizeof(int32_t)) {
+    if (ret != 0 || size < sizeof(int32_t)) {
         return dup_bytes("", 0);
     }
     int32_t argc = 0;
     memcpy(&argc, *scratch, sizeof(int32_t));
-    if (argc <= 0 || argc > 65536) {
+    const char *payload = *scratch + sizeof(int32_t);
+    size_t payload_len = size - sizeof(int32_t);
+    if (argc <= 0 || (size_t)argc > payload_len) {
         return dup_bytes("", 0);
     }
-    const char *buf = *scratch;
-    size_t pos = sizeof(int32_t);
-    while (pos < size && buf[pos] != '\0') {
-        pos++;
-    }
-    if (pos >= size) {
+    size_t exec_len = bounded_strlen(payload, payload_len);
+    if (exec_len >= payload_len) {
         return dup_bytes("", 0);
     }
-    while (pos < size && buf[pos] == '\0') {
-        pos++;
+    size_t ptr_size = (bsd->pbi_flags & PROC_FLAG_LP64) ? 8u : 4u;
+    size_t argv0_off = (exec_len + 1u + (ptr_size - 1u)) & ~(ptr_size - 1u);
+    if (argv0_off > payload_len) {
+        return dup_bytes("", 0);
     }
-    if (pos >= size) {
+    for (size_t i = exec_len; i < argv0_off; i++) {
+        if (payload[i] != '\0') {
+            return dup_bytes("", 0);
+        }
+    }
+    if ((size_t)argc > payload_len - argv0_off) {
         return dup_bytes("", 0);
     }
 
-    size_t out_cap = 256;
+    size_t pos = argv0_off;
+    size_t out_cap = 256u;
     size_t len = 0;
     char *out = (char *)malloc(out_cap);
     if (!out) {
         return NULL;
     }
-    for (int32_t arg_idx = 0; arg_idx < argc && pos < size; arg_idx++) {
+    for (int32_t arg_idx = 0; arg_idx < argc; arg_idx++) {
+        if (pos >= payload_len) {
+            free(out);
+            return dup_bytes("", 0);
+        }
         size_t start = pos;
-        while (pos < size && buf[pos] != '\0') {
+        while (pos < payload_len && payload[pos] != '\0') {
             pos++;
         }
+        if (pos >= payload_len) {
+            free(out);
+            return dup_bytes("", 0);
+        }
         size_t arg_len = pos - start;
-        size_t extra = arg_len + (arg_idx > 0 ? 1 : 0) + 1;
+        size_t extra = arg_len + (arg_idx > 0 ? 1u : 0u) + 1u;
         if (len + extra > out_cap) {
             while (len + extra > out_cap) {
-                out_cap *= 2;
+                out_cap *= 2u;
             }
             char *grown = (char *)realloc(out, out_cap);
             if (!grown) {
@@ -213,12 +245,10 @@ static char *read_cmdline(pid_t pid, char **scratch, size_t *scratch_cap, size_t
             out[len++] = ' ';
         }
         if (arg_len > 0) {
-            memcpy(out + len, buf + start, arg_len);
+            memcpy(out + len, payload + start, arg_len);
             len += arg_len;
         }
-        if (pos < size && buf[pos] == '\0') {
-            pos++;
-        }
+        pos++;
     }
     out[len] = '\0';
     *out_len = len;
@@ -354,6 +384,7 @@ uint64_t garrote_macos_snapshot(int32_t scan_all_ports, int32_t all_states) {
 
     char *arg_scratch = NULL;
     size_t arg_cap = 0;
+    size_t arg_max_cap = query_argmax();
     struct proc_fdinfo *fd_buf = NULL;
     size_t fd_cap = 0;
     uid_t my_euid = geteuid();
@@ -365,25 +396,30 @@ uint64_t garrote_macos_snapshot(int32_t scan_all_ports, int32_t all_states) {
         }
         struct proc_bsdinfo bsd;
         errno = 0;
-        int ret = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, (int)sizeof(bsd));
+        int ret = proc_pidinfo(pid, PROC_PIDTBSDINFO, 1, &bsd, (int)sizeof(bsd));
         if (ret != (int)sizeof(bsd)) {
             if (errno == EPERM || errno == EACCES) {
                 snap->inaccessible_count++;
             }
             continue;
         }
-        struct proc_taskinfo ti;
+        int is_zombie = (bsd.pbi_status == SZOMB);
         uint64_t rss = 0;
-        if (proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &ti, (int)sizeof(ti)) == (int)sizeof(ti)) {
-            rss = ti.pti_resident_size;
-        } else if (!scan_all_ports && my_euid != 0 && bsd.pbi_uid != my_euid) {
-            snap->inaccessible_count++;
+        if (!is_zombie) {
+            struct proc_taskinfo ti;
+            if (proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &ti, (int)sizeof(ti)) == (int)sizeof(ti)) {
+                rss = ti.pti_resident_size;
+            } else if (!scan_all_ports && my_euid != 0 && bsd.pbi_uid != my_euid) {
+                snap->inaccessible_count++;
+            }
         }
 
         size_t name_len = 0;
         char *name = read_name(pid, &bsd, &name_len);
         size_t cmd_len = 0;
-        char *cmd = read_cmdline(pid, &arg_scratch, &arg_cap, &cmd_len);
+        char *cmd = is_zombie
+            ? dup_bytes("", 0)
+            : read_cmdline(pid, &bsd, arg_max_cap, &arg_scratch, &arg_cap, &cmd_len);
         if (!name || !cmd) {
             free(name);
             free(cmd);
@@ -407,7 +443,7 @@ uint64_t garrote_macos_snapshot(int32_t scan_all_ports, int32_t all_states) {
             continue;
         }
 
-        if (scan_all_ports) {
+        if (scan_all_ports && !is_zombie) {
             scan_pid_ports(snap, pid, (uint32_t)bsd.pbi_uid, all_states, &fd_buf, &fd_cap);
         }
     }
@@ -432,7 +468,10 @@ uint64_t garrote_macos_ports_for_pids(const int32_t *pids, size_t count, int32_t
         }
         struct proc_bsdinfo bsd;
         uint32_t uid = 0;
-        if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, (int)sizeof(bsd)) == (int)sizeof(bsd)) {
+        if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 1, &bsd, (int)sizeof(bsd)) == (int)sizeof(bsd)) {
+            if (bsd.pbi_status == SZOMB) {
+                continue;
+            }
             uid = (uint32_t)bsd.pbi_uid;
         }
         scan_pid_ports(snap, pid, uid, all_states, &fd_buf, &fd_cap);
@@ -540,7 +579,7 @@ int32_t garrote_macos_get_start_token(int32_t pid, uint64_t *out_token) {
         return 0;
     }
     struct proc_bsdinfo bsd;
-    int ret = proc_pidinfo((pid_t)pid, PROC_PIDTBSDINFO, 0, &bsd, (int)sizeof(bsd));
+    int ret = proc_pidinfo((pid_t)pid, PROC_PIDTBSDINFO, 1, &bsd, (int)sizeof(bsd));
     if (ret != (int)sizeof(bsd) || bsd.pbi_status == SZOMB) {
         return 0;
     }

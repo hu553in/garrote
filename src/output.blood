@@ -86,14 +86,43 @@ priv fn pad_left(s: str, width: u64) -> str {
     out
 }
 
+pub fn sanitize_human_text(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = std.text.byte(s, i)
+        if b == 9u8 || b == 10u8 || b == 13u8 {
+            out.push_byte(32u8)
+            i = i + 1u64
+        } else if b < 32u8 || b == 127u8 {
+            out.push_byte(63u8)
+            i = i + 1u64
+        } else if b == 194u8 && i + 1u64 < s.len() {
+            let b2 = std.text.byte(s, i + 1u64)
+            if b2 >= 128u8 && b2 <= 159u8 {
+                out.push_byte(63u8)
+                i = i + 2u64
+            } else {
+                out.push_byte(b)
+                i = i + 1u64
+            }
+        } else {
+            out.push_byte(b)
+            i = i + 1u64
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
 priv fn format_cmd(proc: ProcessInfo, full: bool) -> str {
-    let base = if proc.cmdline.len() > 0u64 {
+    let raw = if proc.cmdline.len() > 0u64 {
         proc.cmdline.clone()
     } else if proc.state == ProcState.Zombie {
         "[${proc.name}] <defunct>"
     } else {
         proc.name.clone()
     }
+    let base = sanitize_human_text(raw)
     if full || base.len() <= 72u64 {
         return base
     }
@@ -163,7 +192,7 @@ pub fn print_help() needs { std.sys.Stdio } {
         "  -s, --signal <SIG>    Send one signal (fire-and-forget; INT/TERM/KILL/HUP/QUIT/USR1/USR2 or 1..31)\n"
     )
     write_stdout(
-        "  --timeout <DUR>       Bleed budget >= 100ms (default: 4s; e.g. 500ms, 10s)\n"
+        "  --timeout <DUR>       Bleed budget 100ms..24h (default: 4s; e.g. 500ms, 10s, 1m)\n"
     )
     write_stdout(
         "  -t, --tree            Include child process subtree\n"
@@ -242,39 +271,6 @@ pub fn format_candidate_table(candidates: Vec<Candidate>, full: bool) -> str {
     out
 }
 
-priv fn read_stdin_line() -> Option<str> needs { std.sys.Stdio } {
-    let buf = std.bytes.Bytes.with_capacity(128u64)
-    let got_any = false
-    loop {
-        let chunk = std.bytes.Bytes.with_capacity(64u64)
-        let n = try {
-            std.sys.Stdio.read_in(mut chunk)?
-        } catch {
-            std.sys.IoError { .. } => return .None,
-        }
-        if n == 0u64 {
-            if !got_any {
-                return .None
-            }
-            break
-        }
-        got_any = true
-        let found_nl = for i in 0u64..chunk.len() {
-            let b = chunk.byte(i)
-            if b == 10u8 {
-                break true
-            }
-            buf.push_byte(b)
-        } else {
-            false
-        }
-        if found_nl {
-            break
-        }
-    }
-    .Some(std.text.from_utf8_lossy(buf.view_of()))
-}
-
 priv fn parse_selection(line: str, count: u64) -> Option<PromptDecision> {
     let trimmed = std.text.ascii_lower_str(std.text.trim(line))
     if trimmed.len() == 0u64 || trimmed == "n" || trimmed == "no" {
@@ -314,18 +310,23 @@ priv fn parse_selection(line: str, count: u64) -> Option<PromptDecision> {
 pub fn prompt_confirmation(candidates: Vec<Candidate>, full: bool) -> PromptDecision needs { Platform, std.sys.Stdio } {
     write_stdout(format_candidate_table(candidates, full))
     loop {
-        write_stdout("Kill [a]ll, select (e.g. 1,3), or [n]o? ")
-        let line_opt = read_stdin_line()
         if Platform.is_interrupted() {
             return .Interrupted
         }
-        let .Some(line) = line_opt else {
-            return .Cancelled
-        }
-        match parse_selection(line, candidates.len()) {
-            .Some(decision) => return decision,
-            .None => {
-                write_stderr_line("invalid selection; enter 'a', 'n', or comma-separated indices 1..${candidates.len()}")
+        write_stdout("Kill [a]ll, select (e.g. 1,3), or [n]o? ")
+        match Platform.read_tty_line() {
+            .Interrupted => return .Interrupted,
+            .Eof => return .Cancelled,
+            .Line(line) => {
+                if Platform.is_interrupted() {
+                    return .Interrupted
+                }
+                match parse_selection(line, candidates.len()) {
+                    .Some(decision) => return decision,
+                    .None => {
+                        write_stderr_line("invalid selection; enter 'a', 'n', or comma-separated indices 1..${candidates.len()}")
+                    },
+                }
             },
         }
     }
@@ -338,14 +339,16 @@ pub fn emit_warnings(
     show_unmatched: bool,
 ) needs { std.sys.Stdio } {
     for sk in skipped {
-        write_stderr_line("warning: skipped pid ${sk.pid} (${sk.name}): ${sk.reason}")
+        let safe_name = sanitize_human_text(sk.name)
+        write_stderr_line("warning: skipped pid ${sk.pid} ($safe_name): ${sk.reason}")
     }
     for hp in hidden_ports {
         write_stderr_line("port :${hp.port} is listening (uid=${hp.owner_uid}), PID hidden — ${hp.hint}")
     }
     if show_unmatched {
         for u in unmatched {
-            write_stderr_line("warning: no matching process for '$u'")
+            let safe_u = sanitize_human_text(u)
+            write_stderr_line("warning: no matching process for '$safe_u'")
         }
     }
 }
@@ -361,7 +364,8 @@ pub fn emit_kill_human(
 
     if report.status == "not_found" {
         if report.unmatched.len() == 1u64 {
-            write_stderr_line("garrote: no matching process for '${report.unmatched[0u64]}'")
+            let safe_u = sanitize_human_text(report.unmatched[0u64])
+            write_stderr_line("garrote: no matching process for '$safe_u'")
         } else {
             write_stderr_line("garrote: no matching processes found")
         }
@@ -372,10 +376,11 @@ pub fn emit_kill_human(
     }
 
     for r in report.results {
+        let safe_name = sanitize_human_text(r.name)
         if r.outcome == "permission_denied" || r.outcome == "blocked_guardrail" || r.outcome == "zombie" || r.outcome == "survived_sigkill" {
             let msg = match r.error {
-                .Some(e) => e,
-                .None => "pid ${r.pid} (${r.name}): ${r.outcome}",
+                .Some(e) => sanitize_human_text(e),
+                .None => "pid ${r.pid} ($safe_name): ${r.outcome}",
             }
             write_stderr_line("garrote: $msg")
         } else if r.outcome == "interrupted" {
@@ -383,28 +388,30 @@ pub fn emit_kill_human(
                 .Some(s) => "last signal $s",
                 .None => "no signal sent",
             }
-            write_stderr_line("interrupted: pid ${r.pid} (${r.name}) — $sig_info")
+            write_stderr_line("interrupted: pid ${r.pid} ($safe_name) — $sig_info")
         } else if !quiet {
             let sig_str = match r.final_signal {
                 .Some(s) => s,
                 .None => "-",
             }
             let ports_str = join_str_vec(r.ports, ",")
-            let cmd = if full || r.cmdline.len() <= 60u64 {
-                if r.cmdline.len() > 0u64 { r.cmdline.clone() } else { r.name.clone() }
+            let raw_cmd = if r.cmdline.len() > 0u64 { r.cmdline.clone() } else { r.name.clone() }
+            let clean_cmd = sanitize_human_text(raw_cmd)
+            let cmd = if full || clean_cmd.len() <= 60u64 {
+                clean_cmd
             } else {
-                let cut = std.text.floor_char_boundary(r.cmdline, 57u64)
-                let h = r.cmdline[..cut]
+                let cut = std.text.floor_char_boundary(clean_cmd, 57u64)
+                let h = clean_cmd[..cut]
                 "${h}..."
             }
             if report.dry_run {
-                write_stdout_line("would kill pid ${r.pid} (${r.name}) [$ports_str] $cmd")
+                write_stdout_line("would kill pid ${r.pid} ($safe_name) [$ports_str] $cmd")
             } else if r.outcome == "signal_sent" {
-                write_stdout_line("sent $sig_str to pid ${r.pid} (${r.name}) [$ports_str]")
+                write_stdout_line("sent $sig_str to pid ${r.pid} ($safe_name) [$ports_str]")
             } else if r.outcome == "exited_before_signal" {
-                write_stdout_line("exited pid ${r.pid} (${r.name}) before signal")
+                write_stdout_line("exited pid ${r.pid} ($safe_name) before signal")
             } else {
-                write_stdout_line("killed pid ${r.pid} (${r.name}) via $sig_str in ${r.elapsed_ms}ms [$ports_str]")
+                write_stdout_line("killed pid ${r.pid} ($safe_name) via $sig_str in ${r.elapsed_ms}ms [$ports_str]")
             }
         }
     }

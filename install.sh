@@ -31,16 +31,18 @@ case "$ARCH_RAW" in
   *)             fail "unsupported architecture: $ARCH_RAW" ;;
 esac
 
-if [ "$OS" = "macos" ] && [ "$ARCH" != "arm64" ]; then
-  fail "prebuilt macOS binaries currently target arm64; build from source with 'blood build garrote.main --release -o garrote'"
-fi
+case "${OS}/${ARCH}" in
+  macos/arm64|linux/x64) ;;
+  *)
+    fail "prebuilt binaries currently target macos/arm64 and linux/x64 (detected ${OS}/${ARCH}); build from source with 'blood build garrote.main --release -o garrote'"
+    ;;
+esac
 
 if [ -n "${GARROTE_VERSION:-}" ]; then
   case "$GARROTE_VERSION" in
     v*) VERSION="$GARROTE_VERSION" ;;
     *)  VERSION="v$GARROTE_VERSION" ;;
   esac
-  BASE_URL="https://github.com/$REPO/releases/download/$VERSION"
 else
   LATEST_URL="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest")" || fail "failed to resolve latest release"
   VERSION="${LATEST_URL##*/}"
@@ -48,8 +50,12 @@ else
     v*) ;;
     *)  fail "could not determine latest version from '$LATEST_URL' (set GARROTE_VERSION=v0.1.0 explicitly)" ;;
   esac
-  BASE_URL="https://github.com/$REPO/releases/latest/download"
 fi
+
+case "$VERSION" in
+  *[!0-9A-Za-z._-]*) fail "invalid version tag '$VERSION'" ;;
+esac
+BASE_URL="https://github.com/$REPO/releases/download/$VERSION"
 
 ARCHIVE="garrote-${VERSION}-${OS}-${ARCH}.tar.gz"
 TMPDIR_INST="$(mktemp -d "${TMPDIR:-/tmp}/garrote-install.XXXXXX")"

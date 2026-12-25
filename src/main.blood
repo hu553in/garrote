@@ -88,11 +88,24 @@ priv fn run_kill_cmd(opts: KillOpts) -> u8 needs { Platform, std.sys.Stdio } {
 
     if opts.dry_run {
         let results: Vec<KillResultJson> = []
+        let dry_skipped = plan.skipped.clone()
         for b in plan.blocked_results {
             results.push(b.clone())
         }
-        for c in plan.candidates {
-            results.push(make_no_signal_result(c.proc, c.ports, "would_kill", .None))
+        if opts.tree {
+            let self_pid = Platform.self_pid()
+            let ancestors = build_ancestor_set(snap.procs, self_pid)
+            let tree_plan = build_initial_tree_plan(plan.candidates, snap, self_pid, ancestors, std.os.target())
+            for sk in tree_plan.skipped {
+                push_skipped_dedup(mut dry_skipped, sk.pid, sk.name, sk.reason)
+            }
+            for node in tree_plan.nodes {
+                results.push(make_no_signal_result(node.proc, node.ports, "would_kill", .None))
+            }
+        } else {
+            for c in plan.candidates {
+                results.push(make_no_signal_result(c.proc, c.ports, "would_kill", .None))
+            }
         }
         let has_err = has_hidden || has_error_result(results)
         let status = if has_err { "partial_error" } else { "dry_run" }
@@ -103,7 +116,7 @@ priv fn run_kill_cmd(opts: KillOpts) -> u8 needs { Platform, std.sys.Stdio } {
             status: status,
             dry_run: true,
             results: results,
-            skipped: plan.skipped,
+            skipped: dry_skipped,
             unmatched: plan.unmatched,
             hidden_ports: plan.hidden_ports,
             inaccessible_count: plan.inaccessible_count,
@@ -117,7 +130,7 @@ priv fn run_kill_cmd(opts: KillOpts) -> u8 needs { Platform, std.sys.Stdio } {
     }
 
     let chosen: Vec<Candidate> = plan.candidates.clone()
-    if plan.needs_confirmation {
+    if plan.needs_confirmation && !Platform.is_interrupted() {
         let is_tty = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
         if opts.json || !is_tty {
             let results: Vec<KillResultJson> = []
@@ -170,6 +183,10 @@ priv fn run_kill_cmd(opts: KillOpts) -> u8 needs { Platform, std.sys.Stdio } {
     }
 
     let exec = execute_kill(chosen, snap, opts)
+    let all_skipped = plan.skipped.clone()
+    for sk in exec.skipped {
+        push_skipped_dedup(mut all_skipped, sk.pid, sk.name, sk.reason)
+    }
     let results: Vec<KillResultJson> = []
     for b in plan.blocked_results {
         results.push(b.clone())
@@ -192,7 +209,7 @@ priv fn run_kill_cmd(opts: KillOpts) -> u8 needs { Platform, std.sys.Stdio } {
         status: status,
         dry_run: false,
         results: results,
-        skipped: plan.skipped,
+        skipped: all_skipped,
         unmatched: plan.unmatched,
         hidden_ports: plan.hidden_ports,
         inaccessible_count: plan.inaccessible_count,

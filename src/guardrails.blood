@@ -53,6 +53,7 @@ pub fn is_protected_daemon_for_os(name: str, os: std.os.Os) -> bool {
         },
         .Linux => {
             name == "systemd-journald"
+                || name == "systemd-journal"
                 || name == "dbus-daemon"
                 || name == "sshd"
         },

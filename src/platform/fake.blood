@@ -43,6 +43,10 @@ pub struct FakeState {
     pub inaccessible_count: u32
     pub interrupted: bool
     pub interrupt_at_ms: Option<u64>
+    pub interrupt_on_snapshot_call: Option<u32>
+    pub interrupt_after_signals: Option<u64>
+    pub tty_lines: Vec<TtyLine>
+    pub tty_line_idx: u64
     pub rules: Vec<FakeSignalRule>
     pub delayed_spawns: Vec<FakeDelayedSpawn>
     pub token_changes: Vec<FakeTokenChange>
@@ -61,6 +65,10 @@ pub fn fake_state_empty() -> FakeState {
         inaccessible_count: 0u32,
         interrupted: false,
         interrupt_at_ms: .None,
+        interrupt_on_snapshot_call: .None,
+        interrupt_after_signals: .None,
+        tty_lines: [],
+        tty_line_idx: 0u64,
         rules: [],
         delayed_spawns: [],
         token_changes: [],
@@ -132,6 +140,11 @@ priv fn fake_handle_signal(mut st: FakeState, pid: i32, sig: i32) -> SignalOutco
             sig: sig,
             at_ms: st.now_ms,
         })
+        if st.interrupt_after_signals is .Some(n) {
+            if st.sent_signals.len() >= n {
+                st.interrupted = true
+            }
+        }
     }
     for r in st.rules {
         if r is .DenyPermission { pid: rpid } && rpid == pid {
@@ -199,7 +212,40 @@ pub shareable service FakePlatformControl {
     fn alive_pids() -> Vec<i32>;
 }
 
-pub layer Platform.Fake: Platform, FakePlatformControl {
+priv fn fake_read_stdio_line() -> TtyLine needs { std.sys.Stdio } {
+    let buf = std.bytes.Bytes.with_capacity(128u64)
+    let got_any = false
+    loop {
+        let chunk = std.bytes.Bytes.with_capacity(64u64)
+        let n = try {
+            std.sys.Stdio.read_in(mut chunk)?
+        } catch {
+            std.sys.IoError { .. } => return .Eof,
+        }
+        if n == 0u64 {
+            if !got_any {
+                return .Eof
+            }
+            break
+        }
+        got_any = true
+        let found_nl = for i in 0u64..chunk.len() {
+            let b = chunk.byte(i)
+            if b == 10u8 {
+                break true
+            }
+            buf.push_byte(b)
+        } else {
+            false
+        }
+        if found_nl {
+            break
+        }
+    }
+    .Line(std.text.from_utf8_lossy(buf.view_of()))
+}
+
+pub layer Platform.Fake: Platform, FakePlatformControl needs { std.sys.Stdio } {
     let state: std.sync.Shared<std.sync.Mutex<FakeState>> =
         std.sync.Shared.new_mutex<FakeState>(fake_state_empty())
 
@@ -248,6 +294,11 @@ pub layer Platform.Fake: Platform, FakePlatformControl {
         std.sync.Shared.with_mutex(state, |mut st| {
             fake_apply_due_events(mut st)
             st.snapshot_calls = st.snapshot_calls + 1u32
+            if st.interrupt_on_snapshot_call is .Some(n) {
+                if st.snapshot_calls == n {
+                    st.interrupted = true
+                }
+            }
             let ports: Vec<PortBinding> = if scan_all_ports {
                 let filtered: Vec<PortBinding> = []
                 for b in st.ports {
@@ -340,6 +391,28 @@ pub layer Platform.Fake: Platform, FakePlatformControl {
             fake_apply_due_events(mut st)
             st.interrupted
         })
+    }
+
+    fn read_tty_line() -> TtyLine {
+        let scripted: Option<TtyLine> = std.sync.Shared.with_mutex(state, |mut st| {
+            fake_apply_due_events(mut st)
+            if st.interrupted {
+                return .Some(.Interrupted)
+            }
+            if st.tty_line_idx < st.tty_lines.len() {
+                let item = st.tty_lines[st.tty_line_idx].clone()
+                st.tty_line_idx = st.tty_line_idx + 1u64
+                if item is .Interrupted {
+                    st.interrupted = true
+                }
+                return .Some(item)
+            }
+            .None
+        })
+        match scripted {
+            .Some(line) => line,
+            .None => fake_read_stdio_line(),
+        }
     }
 
     fn now_ms() -> u64 {

@@ -29,23 +29,54 @@ jobs:
             os: linux
             arch: x64
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Resolve version tag
+      - name: Validate and resolve version tag
         id: meta
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "version=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            VERSION="$INPUT_TAG"
           else
-            echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            VERSION="$REF_NAME"
+          fi
+          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "error: invalid release tag '$VERSION'" >&2
+            exit 1
+          fi
+          {
+            echo "version=$VERSION"
+            echo "plain_version=${VERSION#v}"
+            echo "tag_ref=refs/tags/$VERSION"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag_ref }}
+          fetch-depth: 0
+
+      - name: Verify checked-out tag commit
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          TAG_COMMIT="$(git rev-parse -q --verify "refs/tags/$VERSION^{commit}")"
+          HEAD_COMMIT="$(git rev-parse HEAD)"
+          if [ "$TAG_COMMIT" != "$HEAD_COMMIT" ]; then
+            echo "error: HEAD ($HEAD_COMMIT) does not match refs/tags/$VERSION ($TAG_COMMIT)" >&2
+            exit 1
           fi
 
       - name: Ensure Clang on Linux
         if: matrix.os == 'linux'
         shell: bash
         run: |
+          set -euo pipefail
           if ! command -v clang >/dev/null 2>&1; then
             sudo apt-get update && sudo apt-get install -y clang
           fi
@@ -54,6 +85,7 @@ jobs:
       - name: Install Blood v0.0.22
         shell: bash
         run: |
+          set -euo pipefail
           curl -fsSL https://blood-lang.org/install.sh | sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           "$HOME/.blood/bin/blood" toolchain install 0.0.22
@@ -63,6 +95,7 @@ jobs:
       - name: Check and test
         shell: bash
         run: |
+          set -euo pipefail
           blood check
           blood test
 
@@ -70,23 +103,38 @@ jobs:
         shell: bash
         env:
           BLOOD_CPU: generic
+          MATRIX_OS: ${{ matrix.os }}
+          PLAIN_VERSION: ${{ steps.meta.outputs.plain_version }}
         run: |
+          set -euo pipefail
           blood build garrote.main --release -o garrote
           chmod +x garrote
-          ./garrote --version
-          if [ "${{ matrix.os }}" = "macos" ]; then
+          BUILT_VERSION="$(./garrote --version)"
+          EXPECTED_VERSION="garrote ${PLAIN_VERSION}"
+          echo "$BUILT_VERSION"
+          if [ "$BUILT_VERSION" != "$EXPECTED_VERSION" ]; then
+            echo "error: binary version mismatch: expected '$EXPECTED_VERSION', got '$BUILT_VERSION'" >&2
+            exit 1
+          fi
+          if [ "$MATRIX_OS" = "macos" ]; then
             codesign -v ./garrote
           fi
 
       - name: Run live E2E tests
         shell: bash
         run: |
+          set -euo pipefail
           ./tests/e2e.sh ./garrote
 
       - name: Package tarball
         shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          MATRIX_OS: ${{ matrix.os }}
+          MATRIX_ARCH: ${{ matrix.arch }}
         run: |
-          ARCHIVE="garrote-${{ steps.meta.outputs.version }}-${{ matrix.os }}-${{ matrix.arch }}.tar.gz"
+          set -euo pipefail
+          ARCHIVE="garrote-${VERSION}-${MATRIX_OS}-${MATRIX_ARCH}.tar.gz"
           tar -czf "$ARCHIVE" garrote LICENSE
           ls -lh "$ARCHIVE"
 
@@ -102,20 +150,48 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Resolve version tag
+      - name: Validate and resolve version tag
         id: meta
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION="${{ inputs.tag }}"
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            VERSION="$INPUT_TAG"
           else
-            VERSION="${GITHUB_REF_NAME}"
+            VERSION="$REF_NAME"
           fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "plain_version=${VERSION#v}" >> "$GITHUB_OUTPUT"
+          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "error: invalid release tag '$VERSION'" >&2
+            exit 1
+          fi
+          {
+            echo "version=$VERSION"
+            echo "plain_version=${VERSION#v}"
+            echo "tag_ref=refs/tags/$VERSION"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag_ref }}
+          fetch-depth: 0
+
+      - name: Verify checked-out tag commit
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          TAG_COMMIT="$(git rev-parse -q --verify "refs/tags/$VERSION^{commit}")"
+          HEAD_COMMIT="$(git rev-parse HEAD)"
+          if [ "$TAG_COMMIT" != "$HEAD_COMMIT" ]; then
+            echo "error: HEAD ($HEAD_COMMIT) does not match refs/tags/$VERSION ($TAG_COMMIT)" >&2
+            exit 1
+          fi
 
       - name: Download release archives
         uses: actions/download-artifact@v4
@@ -127,35 +203,35 @@ jobs:
       - name: Generate SHA256SUMS.txt
         shell: bash
         run: |
+          set -euo pipefail
           cd dist
           sha256sum garrote-*.tar.gz > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create or update GitHub Release
+      - name: Create GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          VERSION="${{ steps.meta.outputs.version }}"
-          if gh release view "$VERSION" >/dev/null 2>&1; then
-            gh release upload "$VERSION" dist/garrote-*.tar.gz dist/SHA256SUMS.txt --clobber
-          else
-            gh release create "$VERSION" dist/garrote-*.tar.gz dist/SHA256SUMS.txt \
-              --title "garrote $VERSION" \
-              --generate-notes
-          fi
+          set -euo pipefail
+          gh release create "$VERSION" dist/garrote-*.tar.gz dist/SHA256SUMS.txt \
+            --verify-tag \
+            --title "garrote $VERSION" \
+            --generate-notes
 
       - name: Update hu553in/homebrew-tap formula
         shell: bash
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          PLAIN_VERSION: ${{ steps.meta.outputs.plain_version }}
         run: |
+          set -euo pipefail
           if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
             echo "HOMEBREW_TAP_TOKEN not set; skipping Homebrew tap update"
             exit 0
           fi
-          VERSION="${{ steps.meta.outputs.version }}"
-          PLAIN_VERSION="${{ steps.meta.outputs.plain_version }}"
           MAC_TAR="garrote-${VERSION}-macos-arm64.tar.gz"
           LIN_TAR="garrote-${VERSION}-linux-x64.tar.gz"
           MAC_SHA="$(awk -v f="$MAC_TAR" '$2 == f { print $1 }' dist/SHA256SUMS.txt)"
@@ -203,3 +279,11 @@ jobs:
             git commit -m "garrote ${VERSION}"
             git push origin HEAD
           fi
+
+  deploy-site:
+    name: Deploy Site
+    needs: release
+    permissions:
+      contents: read
+    uses: ./.github/workflows/site.yml
+    secrets: inherit

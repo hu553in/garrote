@@ -43,6 +43,17 @@ test "proc stat weird comms with spaces, parens, unicode, and zombie Z" {
     } else {
         assert false
     }
+
+    let s4 = str_to_bytes_vec("412 (systemd-journal) S 1 412 412 0 -1 4194560 1234 0 0 0 15 8 0 0 20 0 1 0 32100 65536 512")
+    let p4 = parse_proc_stat(s4.view_of())
+    if p4 is .Some(st) {
+        assert st.pid == 412
+        assert st.comm == "systemd-journal"
+        assert st.comm.len() == 15u64
+        assert is_protected_daemon_for_os(st.comm, .Linux)
+    } else {
+        assert false
+    }
 }
 
 test "proc cmdline replaces NUL with spaces and strips trailing NULs" {
@@ -53,19 +64,31 @@ test "proc cmdline replaces NUL with spaces and strips trailing NULs" {
     assert parse_proc_cmdline(empty.view_of()) == ""
 }
 
-test "proc status parses Uid, VmRSS, VmSize, SigIgn and kernel thread rules" {
+test "proc status parses Uid, VmRSS, VmSize, SigIgn, Kthread and kernel thread rules" {
     let txt = "Name:\tnode\nUid:\t1000\t1000\t1000\t1000\nVmSize:\t102400 kB\nVmRSS:\t4096 kB\nSigIgn:\t0000000000000002\n"
     let raw = str_to_bytes_vec(txt)
     let st = parse_proc_status(raw.view_of())
     assert st.uid == 1000u32
     assert st.rss_bytes == 4194304u64
     assert st.has_vm_size
+    assert st.kthread == .None
     assert (st.sig_ign_mask & 2u64) != 0u64
-    assert !is_linux_kernel_thread(500, 1, .Alive, st.has_vm_size)
-    assert is_linux_kernel_thread(2, 0, .Alive, false)
-    assert is_linux_kernel_thread(88, 2, .Alive, false)
-    assert is_linux_kernel_thread(99, 1, .Alive, false)
-    assert !is_linux_kernel_thread(777, 55, .Zombie, false)
+
+    assert !is_linux_kernel_thread(.Alive, st.has_vm_size, st.kthread)
+    assert is_linux_kernel_thread(.Alive, false, .None)
+    assert !is_linux_kernel_thread(.Zombie, false, .None)
+
+    let kt_txt = "Name:\tkworker/0:1\nUid:\t0\t0\t0\t0\nKthread:\t1\n"
+    let kt_st = parse_proc_status(str_to_bytes_vec(kt_txt).view_of())
+    assert kt_st.kthread == .Some(true)
+    assert is_linux_kernel_thread(.Alive, false, kt_st.kthread)
+    assert is_linux_kernel_thread(.Alive, true, kt_st.kthread)
+
+    let usr_txt = "Name:\tapp-pid2\nUid:\t1000\t1000\t1000\t1000\nKthread:\t0\nVmSize:\t40960 kB\n"
+    let usr_st = parse_proc_status(str_to_bytes_vec(usr_txt).view_of())
+    assert usr_st.kthread == .Some(false)
+    assert !is_linux_kernel_thread(.Alive, usr_st.has_vm_size, usr_st.kthread)
+    assert !is_linux_kernel_thread(.Alive, false, usr_st.kthread)
 }
 
 test "proc net tcp and tcp6 big-endian port, uid, inode, ipv4-mapped, dedup" {
