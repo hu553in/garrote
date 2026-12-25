@@ -38,7 +38,7 @@ jobs:
           key: bun|${{ runner.os }}|${{ hashFiles('site/bun.lock') }}
           restore-keys: |
             bun|${{ runner.os }}|
-      - run: make install-deps
+      - run: make install-site-deps
       - run: make lint check-site check-vulns test-site build-site
       - run: lefthook validate && actionlint
 
@@ -51,7 +51,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-26
+          - runner: nomac
             os: macos
             arch: arm64
           - runner: ubuntu-latest
@@ -77,6 +77,13 @@ jobs:
           "$HOME/.blood/bin/blood" toolchain install "$toolchain"
           "$HOME/.blood/bin/blood" toolchain default "$toolchain"
           "$HOME/.blood/bin/blood" --version
+      - uses: actions/cache@v6
+        with:
+          path: .blood/pkgs
+          key: blood|${{ runner.os }}|${{ hashFiles('package.lock') }}
+          restore-keys: |
+            blood|${{ runner.os }}|
+      - run: make install-blood-deps
       - run: make check-blood test-blood test-e2e
       - name: Verify release binary and package archive
         if: github.ref_type == 'tag'

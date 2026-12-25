@@ -6,9 +6,16 @@ BLOOD ?= $(shell command -v blood 2>/dev/null || printf '%s' "$$HOME/.blood/bin/
 RELEASE_IT := bunx --minimum-release-age 3d release-it
 SHELL_FILES := install.sh bench/run.sh tests/e2e.sh
 
-.PHONY: install-deps
-install-deps:
+.PHONY: install-blood-deps
+install-blood-deps:
+	$(BLOOD) pkg fetch
+
+.PHONY: install-site-deps
+install-site-deps:
 	bun ci --cwd site
+
+.PHONY: install-deps
+install-deps: install-blood-deps install-site-deps
 
 .PHONY: sync
 sync:

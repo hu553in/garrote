@@ -51,6 +51,7 @@ Installs to `~/.local/bin/garrote` (override with `GARROTE_INSTALL_DIR` or pin a
 ```bash
 git clone https://github.com/hu553in/garrote
 cd garrote
+blood pkg fetch
 BLOOD_CPU=generic blood build garrote.main --release -o garrote
 ```
 

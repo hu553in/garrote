@@ -34,7 +34,7 @@ esac
 case "${OS}/${ARCH}" in
 macos/arm64 | linux/x64) ;;
 *)
-  fail "prebuilt binaries currently target macos/arm64 and linux/x64 (detected ${OS}/${ARCH}); build from source with 'blood build garrote.main --release -o garrote'"
+  fail "prebuilt binaries currently target macos/arm64 and linux/x64 (detected ${OS}/${ARCH}); build from source with 'blood pkg fetch && BLOOD_CPU=generic blood build garrote.main --release -o garrote'"
   ;;
 esac
 

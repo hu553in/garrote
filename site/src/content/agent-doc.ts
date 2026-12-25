@@ -278,7 +278,7 @@ ${getShellInstallCommand(meta)}
 ### Build from source
 
 \`\`\`sh
-git clone ${meta.repoUrl} && cd garrote && BLOOD_CPU=generic blood build garrote.main --release -o garrote
+git clone ${meta.repoUrl} && cd garrote && blood pkg fetch && BLOOD_CPU=generic blood build garrote.main --release -o garrote
 \`\`\`
 
 ## CLI Grammar
