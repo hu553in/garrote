@@ -70,16 +70,23 @@ int32_t garrote_read_tty_line(uint8_t *buf, size_t cap, int32_t *out_len) {
         return -1;
     }
 
-    int orig_flags = fcntl(STDIN_FILENO, F_GETFL, 0);
-    if (orig_flags < 0) {
-        return -1;
-    }
-    int changed_flags = 0;
-    if ((orig_flags & O_NONBLOCK) == 0) {
-        if (fcntl(STDIN_FILENO, F_SETFL, orig_flags | O_NONBLOCK) != 0) {
-            return -1;
+    int read_fd = STDIN_FILENO;
+    int owned_fd = -1;
+    char tty_path[1024];
+    if (isatty(STDIN_FILENO) == 1 && ttyname_r(STDIN_FILENO, tty_path, sizeof(tty_path)) == 0) {
+        int fd = open(tty_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
+        if (fd >= 0 && fd < FD_SETSIZE) {
+            read_fd = fd;
+            owned_fd = fd;
+        } else if (fd >= 0) {
+            close(fd);
         }
-        changed_flags = 1;
+    }
+    if (read_fd < 0 || read_fd >= FD_SETSIZE) {
+        if (owned_fd >= 0) {
+            close(owned_fd);
+        }
+        return -1;
     }
 
     size_t max_store = cap > (size_t)INT32_MAX ? (size_t)INT32_MAX : cap;
@@ -107,8 +114,8 @@ int32_t garrote_read_tty_line(uint8_t *buf, size_t cap, int32_t *out_len) {
         sigdelset(&wait_set, SIGINT);
         fd_set rfds;
         FD_ZERO(&rfds);
-        FD_SET(STDIN_FILENO, &rfds);
-        int ready = pselect(STDIN_FILENO + 1, &rfds, NULL, NULL, NULL, &wait_set);
+        FD_SET(read_fd, &rfds);
+        int ready = pselect(read_fd + 1, &rfds, NULL, NULL, NULL, &wait_set);
         int saved_errno = errno;
         sigprocmask(SIG_SETMASK, &old_set, NULL);
 
@@ -123,12 +130,12 @@ int32_t garrote_read_tty_line(uint8_t *buf, size_t cap, int32_t *out_len) {
             result = -1;
             goto cleanup;
         }
-        if (ready == 0 || !FD_ISSET(STDIN_FILENO, &rfds)) {
+        if (ready == 0 || !FD_ISSET(read_fd, &rfds)) {
             continue;
         }
 
         uint8_t ch = 0;
-        ssize_t n = read(STDIN_FILENO, &ch, 1);
+        ssize_t n = read(read_fd, &ch, 1);
         if (n < 0) {
             if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
                 if (g_garrote_interrupted != 0) {
@@ -160,8 +167,8 @@ int32_t garrote_read_tty_line(uint8_t *buf, size_t cap, int32_t *out_len) {
     }
 
 cleanup:
-    if (changed_flags) {
-        (void)fcntl(STDIN_FILENO, F_SETFL, orig_flags);
+    if (owned_fd >= 0) {
+        close(owned_fd);
     }
     return result;
 }

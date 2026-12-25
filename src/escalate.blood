@@ -255,7 +255,7 @@ priv fn ancestor_chain_became_protected(
     self_pid: i32,
     ancestors: Set<i32>,
     os: std.os.Os,
-) -> bool {
+) -> bool needs { Platform } {
     let seen: Set<i32> = Set.new()
     let _ = seen.insert(pid)
     let cur = start_ppid
@@ -276,10 +276,16 @@ priv fn ancestor_chain_became_protected(
                 return true
             }
             cur = pproc.ppid
-        } else if tracked_ppid.lookup(cur) is .Some(tppid) {
-            cur = tppid
         } else {
-            break
+            // An ancestor omitted from the snapshot that is still alive cannot be verified safe; fail closed.
+            if Platform.get_start_token(cur).is_some() {
+                return true
+            }
+            if tracked_ppid.lookup(cur) is .Some(tppid) {
+                cur = tppid
+            } else {
+                break
+            }
         }
         hops = hops + 1u32
     }
@@ -310,7 +316,7 @@ priv fn merge_rescan_descendants(
     let active_direct_pids: Set<i32> = Set.new()
     let tracked_ppid: Map<i32, i32> = Map.new()
 
-    // Pass 1: revalidate every active tracked process against current snapshot rows (fail closed if missing)
+    // Pass 1: revalidate every active tracked process against current snapshot rows (fail closed on unverified live rows)
     for t in mut tracked {
         let _ = known_pids.insert(t.proc.pid)
         tracked_ppid.insert(t.proc.pid, t.proc.ppid)
@@ -322,9 +328,17 @@ priv fn merge_rescan_descendants(
         }
         let pidx_opt = snap_by_pid.lookup(t.proc.pid)
         let .Some(pidx) = pidx_opt else {
+            let alive = is_tracked_alive(t)
+            if Platform.is_interrupted() {
+                return
+            }
             t.done = true
             t.end_ms = now
-            if t.stages.len() == 0u64 {
+            if alive {
+                let _ = protected_pids.insert(t.proc.pid)
+                t.outcome = "blocked_guardrail"
+                t.error = .Some("pid ${t.proc.pid} (${t.proc.name}): metadata unavailable during rescan; refusing to signal")
+            } else if t.stages.len() == 0u64 {
                 t.outcome = "exited_before_signal"
             } else {
                 t.outcome = "killed"
@@ -385,7 +399,7 @@ priv fn merge_rescan_descendants(
         }
     }
 
-    // Pass 2: exclude previously tracked non-direct descendants whose ancestor branch became protected
+    // Pass 2: exclude previously tracked non-direct descendants whose ancestor branch became protected or unverified
     for t in mut tracked {
         if t.done || t.is_direct_target {
             continue
@@ -402,6 +416,9 @@ priv fn merge_rescan_descendants(
             ancestors,
             os,
         ) {
+            if Platform.is_interrupted() {
+                return
+            }
             let _ = protected_pids.insert(t.proc.pid)
             t.done = true
             t.end_ms = now

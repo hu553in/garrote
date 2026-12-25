@@ -43,6 +43,11 @@ pub struct FakePendingExit {
     pub exit_at_ms: u64
 }
 
+pub struct FakeSnapshotOmit {
+    pub snapshot_call: u32
+    pub pid: i32
+}
+
 pub struct FakeState {
     pub self_pid: i32
     pub now_ms: u64
@@ -60,6 +65,7 @@ pub struct FakeState {
     pub rules: Vec<FakeSignalRule>
     pub delayed_spawns: Vec<FakeDelayedSpawn>
     pub exec_changes: Vec<FakeExecChange>
+    pub snapshot_omits: Vec<FakeSnapshotOmit>
     pub token_changes: Vec<FakeTokenChange>
     pub pending_exits: Vec<FakePendingExit>
     pub sent_signals: Vec<RecordedSignal>
@@ -86,6 +92,7 @@ pub fn fake_state_empty() -> FakeState {
         rules: [],
         delayed_spawns: [],
         exec_changes: [],
+        snapshot_omits: [],
         token_changes: [],
         pending_exits: [],
         sent_signals: [],
@@ -340,8 +347,21 @@ pub layer Platform.Fake: Platform, FakePlatformControl needs { std.sys.Stdio } {
             } else {
                 []
             }
+            let visible_procs: Vec<ProcessInfo> = Vec.with_capacity(st.procs.len())
+            for p in st.procs {
+                let omitted = for om in st.snapshot_omits {
+                    if om.snapshot_call == st.snapshot_calls && om.pid == p.pid {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if !omitted {
+                    visible_procs.push(p.clone())
+                }
+            }
             Snapshot {
-                procs: st.procs.clone(),
+                procs: visible_procs,
                 ports: ports,
                 inaccessible_count: st.inaccessible_count,
             }

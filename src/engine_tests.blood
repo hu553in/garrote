@@ -1021,6 +1021,41 @@ test "engine: tree rescan excludes newly protected daemon AND pre-existing desce
         assert !alive.contains(3120)
         assert !alive.contains(3122)
     }
+
+    // Case D: living intermediate helper row is temporarily omitted during rescan -> fails closed as barrier + error
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = fake_state_empty()
+        st.procs.push(mk_proc(3150, 1, "sup", "supervisor"))
+        st.procs.push(mk_proc(3151, 3150, "helper", "helper"))
+        st.procs.push(mk_proc(3152, 3151, "worker", "inherited worker"))
+        st.procs.push(mk_proc(3153, 3151, "direct-worker", "direct worker"))
+        st.rules.push(.IgnoreSignal { pid: 3150, sig: std.sys.Signal.number(.Int) })
+        st.rules.push(.IgnoreSignal { pid: 3150, sig: std.sys.Signal.number(.Term) })
+        st.snapshot_omits.push(FakeSnapshotOmit { snapshot_call: 2u32, pid: 3151 })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "--timeout", "1000ms", "pid:3150", "pid:3153", "--json"]) == 3u8
+        let sigs = FakePlatformControl.sent_signals()
+        for s in sigs {
+            assert s.pid != 3151
+            assert s.pid != 3152
+        }
+        let alive = FakePlatformControl.alive_pids()
+        assert alive.contains(3151)
+        assert alive.contains(3152)
+        assert !alive.contains(3150)
+        assert !alive.contains(3153)
+        let rep = std.json.decode<KillReportJson>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert rep.status == "partial_error"
+        let helper_blocked = for r in rep.results {
+            if r.pid == 3151 && r.outcome == "blocked_guardrail" {
+                break true
+            }
+        } else {
+            false
+        }
+        assert helper_blocked
+    }
 }
 
 test "engine: non-tree mixed-SigIgn parent and child keep independent escalation deadlines" {
