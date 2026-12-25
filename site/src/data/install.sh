@@ -3,83 +3,91 @@ set -eu
 
 REPO="hu553in/garrote"
 INSTALL_DIR="${GARROTE_INSTALL_DIR:-$HOME/.local/bin}"
-VERSION="${GARROTE_VERSION:-latest}"
 
-uname_s=$(uname -s)
-uname_m=$(uname -m)
-
-case "$uname_s" in
-  Darwin) os="macos" ;;
-  Linux) os="linux" ;;
-  *)
-    printf 'garrote: unsupported OS: %s\n' "$uname_s" >&2
-    exit 1
-    ;;
-esac
-
-case "$uname_m" in
-  arm64|aarch64) arch="arm64" ;;
-  x86_64|amd64) arch="x64" ;;
-  *)
-    printf 'garrote: unsupported architecture: %s\n' "$uname_m" >&2
-    exit 1
-    ;;
-esac
-
-if [ "$os" = "macos" ] && [ "$arch" != "arm64" ]; then
-  printf 'garrote: v0.1 releases for macOS target Apple Silicon (arm64).\n' >&2
+fail() {
+  printf "garrote install error: %s\n" "$1" >&2
   exit 1
+}
+
+need_cmd() {
+  command -v "$1" >/dev/null 2>&1 || fail "required command '$1' not found"
+}
+
+need_cmd curl
+need_cmd tar
+need_cmd uname
+
+OS_RAW="$(uname -s)"
+case "$OS_RAW" in
+  Darwin) OS="macos" ;;
+  Linux)  OS="linux" ;;
+  *)      fail "unsupported operating system: $OS_RAW (supported: macOS, Linux)" ;;
+esac
+
+ARCH_RAW="$(uname -m)"
+case "$ARCH_RAW" in
+  arm64|aarch64) ARCH="arm64" ;;
+  x86_64|amd64)  ARCH="x64" ;;
+  *)             fail "unsupported architecture: $ARCH_RAW" ;;
+esac
+
+if [ "$OS" = "macos" ] && [ "$ARCH" != "arm64" ]; then
+  fail "prebuilt macOS binaries currently target arm64; build from source with 'blood build garrote.main --release -o garrote'"
 fi
 
-if [ "$VERSION" = "latest" ]; then
-  base_url="https://github.com/${REPO}/releases/latest/download"
-  tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" | sed 's#.*/tag/##')
-  if [ -z "$tag" ] || [ "$tag" = "latest" ]; then
-    printf 'garrote: failed to resolve latest release tag from GitHub.\n' >&2
-    exit 1
-  fi
-else
-  case "$VERSION" in
-    v*) tag="$VERSION" ;;
-    *) tag="v${VERSION}" ;;
+if [ -n "${GARROTE_VERSION:-}" ]; then
+  case "$GARROTE_VERSION" in
+    v*) VERSION="$GARROTE_VERSION" ;;
+    *)  VERSION="v$GARROTE_VERSION" ;;
   esac
-  base_url="https://github.com/${REPO}/releases/download/${tag}"
+  BASE_URL="https://github.com/$REPO/releases/download/$VERSION"
+else
+  LATEST_URL="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest")" || fail "failed to resolve latest release"
+  VERSION="${LATEST_URL##*/}"
+  case "$VERSION" in
+    v*) ;;
+    *)  fail "could not determine latest version from '$LATEST_URL' (set GARROTE_VERSION=v0.1.0 explicitly)" ;;
+  esac
+  BASE_URL="https://github.com/$REPO/releases/latest/download"
 fi
 
-archive="garrote-${tag}-${os}-${arch}.tar.gz"
-tmpdir=$(mktemp -d)
-trap 'rm -rf "$tmpdir"' EXIT INT TERM
+ARCHIVE="garrote-${VERSION}-${OS}-${ARCH}.tar.gz"
+TMPDIR_INST="$(mktemp -d "${TMPDIR:-/tmp}/garrote-install.XXXXXX")"
+cleanup() {
+  rm -rf "$TMPDIR_INST"
+}
+trap cleanup EXIT INT TERM
 
-printf 'Downloading %s (%s/%s)...\n' "$archive" "$os" "$arch" >&2
-curl -fsSL "${base_url}/${archive}" -o "${tmpdir}/${archive}"
-curl -fsSL "${base_url}/SHA256SUMS.txt" -o "${tmpdir}/SHA256SUMS.txt"
+printf "Downloading %s (%s/%s)...\n" "$ARCHIVE" "$OS" "$ARCH"
+curl -fsSL "$BASE_URL/$ARCHIVE" -o "$TMPDIR_INST/$ARCHIVE" || fail "failed to download $BASE_URL/$ARCHIVE"
+curl -fsSL "$BASE_URL/SHA256SUMS.txt" -o "$TMPDIR_INST/SHA256SUMS.txt" || fail "failed to download $BASE_URL/SHA256SUMS.txt"
 
-expected=$(awk -v file="$archive" '$2 == file || $2 == "*" file { print $1; exit }' "${tmpdir}/SHA256SUMS.txt")
-if [ -z "$expected" ]; then
-  printf 'garrote: checksum entry missing for %s\n' "$archive" >&2
-  exit 1
-fi
+EXPECTED="$(awk -v file="$ARCHIVE" '$2 == file || $2 == ("*" file) { print $1; exit }' "$TMPDIR_INST/SHA256SUMS.txt")"
+[ -n "$EXPECTED" ] || fail "no checksum entry for $ARCHIVE in SHA256SUMS.txt"
 
 if command -v sha256sum >/dev/null 2>&1; then
-  actual=$(sha256sum "${tmpdir}/${archive}" | awk '{ print $1 }')
+  ACTUAL="$(sha256sum "$TMPDIR_INST/$ARCHIVE" | awk '{print $1}')"
 elif command -v shasum >/dev/null 2>&1; then
-  actual=$(shasum -a 256 "${tmpdir}/${archive}" | awk '{ print $1 }')
+  ACTUAL="$(shasum -a 256 "$TMPDIR_INST/$ARCHIVE" | awk '{print $1}')"
 else
-  printf 'garrote: sha256sum or shasum is required for integrity verification.\n' >&2
-  exit 1
+  fail "neither sha256sum nor shasum found to verify archive checksum"
 fi
 
-if [ "$actual" != "$expected" ]; then
-  printf 'garrote: SHA-256 mismatch for %s\n  expected: %s\n  actual:   %s\n' "$archive" "$expected" "$actual" >&2
-  exit 1
+if [ "$ACTUAL" != "$EXPECTED" ]; then
+  fail "checksum mismatch for $ARCHIVE (expected $EXPECTED, got $ACTUAL)"
 fi
+
+tar -xzf "$TMPDIR_INST/$ARCHIVE" -C "$TMPDIR_INST" || fail "failed to extract $ARCHIVE"
+[ -f "$TMPDIR_INST/garrote" ] || fail "archive did not contain 'garrote' binary"
 
 mkdir -p "$INSTALL_DIR"
-tar -xzf "${tmpdir}/${archive}" -C "$tmpdir"
-install -m 755 "${tmpdir}/garrote" "${INSTALL_DIR}/garrote"
+chmod 755 "$TMPDIR_INST/garrote"
+mv -f "$TMPDIR_INST/garrote" "$INSTALL_DIR/garrote"
 
-printf 'Installed garrote %s to %s/garrote\n' "$tag" "$INSTALL_DIR" >&2
-case ":${PATH}:" in
-  *":${INSTALL_DIR}:"*) ;;
-  *) printf 'Add %s to PATH to run garrote directly.\n' "$INSTALL_DIR" >&2 ;;
+printf "Installed garrote %s to %s/garrote\n" "$VERSION" "$INSTALL_DIR"
+case ":${PATH:-}:" in
+  *":$INSTALL_DIR:"*) ;;
+  *)
+    printf "Note: %s is not in your PATH. Add it with:\n  export PATH=\"%s:\$PATH\"\n" "$INSTALL_DIR" "$INSTALL_DIR"
+    ;;
 esac

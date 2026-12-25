@@ -919,9 +919,9 @@ a.ink-stamp:active::before {
   position: relative;
   z-index: 0;
   display: inline-block;
-  min-inline-size: 7.5ch;
-  margin-inline-end: 1.2ch;
-  padding: 0 0.45ch;
+  min-inline-size: 8.8ch;
+  margin-inline-end: 1.25ch;
+  padding: 0 0.7ch;
   text-align: center;
   font-size: 0.72rem;
   font-weight: 700;
@@ -965,12 +965,21 @@ a.ink-stamp:active::before {
 
 .bleed-step-group {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.35rem 1.15rem;
+  flex-wrap: nowrap;
+  gap: 1.15rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+  max-inline-size: 100%;
+}
+
+.bleed-step-group::-webkit-scrollbar {
+  display: none;
 }
 
 .bleed-step-btn {
   position: relative;
+  flex: none;
+  white-space: nowrap;
   min-block-size: 2rem;
   padding-block: 0.25rem;
   font-size: 0.78rem;
@@ -1250,6 +1259,15 @@ a.ink-stamp:active::before {
   .bench-table .col-garrote-num {
     display: none;
   }
+
+  .bench-table .bench-bar-cell {
+    width: 30%;
+    min-inline-size: 4.5rem;
+  }
+
+  .bench-table {
+    font-size: 0.78rem;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1276,5 +1294,71 @@ a.ink-stamp:active::before {
   .tab-btn[aria-selected="true"]::after {
     filter: none;
     border-block-end-color: Highlight;
+  }
+}
+
+/* ── Standalone measured benchmark readout (cold start & binary size) ───── */
+.bench-single-box {
+  margin-block-start: 0.85rem;
+  border-block: 1px solid var(--g-rule);
+  padding: 1.35rem 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+}
+
+.bench-single-primary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.6rem 1.25rem;
+}
+
+.bench-single-value {
+  font-family: var(--g-font-display);
+  font-size: clamp(2.2rem, 1.5rem + 2.4vw, 3.2rem);
+  line-height: 1;
+  letter-spacing: 0.02em;
+  color: var(--g-red);
+  filter: url(#garrote-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.bench-single-label {
+  font-size: 0.9rem;
+  color: var(--g-ink-1);
+}
+
+.bench-single-sub {
+  color: var(--g-ink-2);
+}
+
+.bench-single-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.9rem 1.25rem;
+  padding-block-start: 1rem;
+  border-block-start: 1px solid var(--g-rule);
+}
+
+.bench-stat-key {
+  display: block;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--g-ink-3);
+  margin-block-end: 0.25rem;
+}
+
+.bench-stat-val {
+  display: block;
+  font-size: 0.9rem;
+  color: var(--g-ink-0);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 640px) {
+  .bench-single-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

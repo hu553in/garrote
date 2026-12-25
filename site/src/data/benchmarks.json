@@ -1,50 +1,98 @@
 {
-  "measured": false,
-  "status": "pending",
-  "note": "Benchmarks pending v0.1 release run — run bench/run.sh on the release binary with hyperfine (--warmup 5 --runs 50).",
-  "machine": null,
-  "blood_version": "0.0.22",
-  "garrote_version": "0.1.0",
-  "categories": [
-    {
-      "id": "port-discovery",
-      "label": "port discovery",
-      "headline": "Socket lookup via direct libproc and /proc without spawning lsof or ps.",
-      "unit": "ms",
-      "lower_is_better": true,
-      "garrote_command": "garrote list :3000",
-      "rival_label": "lsof -i :3000",
-      "rows": []
-    },
-    {
-      "id": "port-kill",
-      "label": "port kill",
-      "headline": "Fire-and-forget termination (-s TERM) matched apples-to-apples against port killers.",
-      "unit": "ms",
-      "lower_is_better": true,
-      "garrote_command": "garrote -s TERM :3000",
-      "rival_label": "lsof | xargs kill, killport, fkill",
-      "rows": []
-    },
-    {
-      "id": "cold-start",
-      "label": "cold start",
-      "headline": "Native Blood binary startup vs Rust and Node.js CLIs.",
-      "unit": "ms",
-      "lower_is_better": true,
-      "garrote_command": "garrote --version",
-      "rival_label": "killport, fkill",
-      "rows": []
-    },
-    {
-      "id": "binary-size",
-      "label": "binary size",
-      "headline": "Release binary footprint without debug symbols or runtime dependencies.",
-      "unit": "KB",
-      "lower_is_better": true,
-      "garrote_command": "BLOOD_CPU=generic blood build garrote.main --release",
-      "rival_label": "killport, fkill + node",
-      "rows": []
-    }
-  ]
+  "generated_at": "2026-12-25T10:17:07Z",
+  "environment": {
+    "os": "macOS 27.3.1",
+    "arch": "arm64",
+    "cpu": "Apple M4 Pro",
+    "blood_version": "blood 0.0.22 (#609f4152, store vintage #97d9c993)",
+    "garrote_version": "garrote 0.1.0",
+    "hyperfine_version": "hyperfine 2.0.0",
+    "warmup": 5,
+    "runs": 50
+  },
+  "benchmarks": {
+    "port_discovery": [
+      {
+        "name": "garrote list :<port>",
+        "command": "./garrote list :60700",
+        "mean_ms": 18.191,
+        "median_ms": 17.095,
+        "min_ms": 14.942,
+        "max_ms": 31.294,
+        "stddev_ms": 3.08,
+        "runs": 50
+      },
+      {
+        "name": "lsof -nP -i :<port>",
+        "command": "lsof -nP -i :60700",
+        "mean_ms": 66.291,
+        "median_ms": 65.979,
+        "min_ms": 63.998,
+        "max_ms": 76.948,
+        "stddev_ms": 2.103,
+        "runs": 50
+      },
+      {
+        "name": "lsof -i :<port>",
+        "command": "lsof -i :60700",
+        "mean_ms": 73.082,
+        "median_ms": 72.517,
+        "min_ms": 67.838,
+        "max_ms": 89.368,
+        "stddev_ms": 3.215,
+        "runs": 50
+      }
+    ],
+    "port_kill": [
+      {
+        "name": "garrote -s TERM :<port>",
+        "command": "./garrote -s TERM :60701",
+        "mean_ms": 20.884,
+        "median_ms": 21.158,
+        "min_ms": 12.045,
+        "max_ms": 35.581,
+        "stddev_ms": 5.402,
+        "runs": 50
+      },
+      {
+        "name": "lsof -nP -ti :<port> | xargs kill",
+        "command": "lsof -nP -ti :60701 | xargs kill",
+        "mean_ms": 72.975,
+        "median_ms": 73.482,
+        "min_ms": 64.032,
+        "max_ms": 83.784,
+        "stddev_ms": 5.252,
+        "runs": 50
+      },
+      {
+        "name": "lsof -ti :<port> | xargs kill",
+        "command": "lsof -ti :60701 | xargs kill",
+        "mean_ms": 74.192,
+        "median_ms": 75.1,
+        "min_ms": 63.899,
+        "max_ms": 84.278,
+        "stddev_ms": 5.313,
+        "runs": 50
+      }
+    ],
+    "cold_start": [
+      {
+        "name": "garrote --version",
+        "command": "./garrote --version",
+        "mean_ms": 6.135,
+        "median_ms": 6.077,
+        "min_ms": 4.638,
+        "max_ms": 7.925,
+        "stddev_ms": 0.741,
+        "runs": 50
+      }
+    ],
+    "binary_size": [
+      {
+        "name": "garrote (--release, BLOOD_CPU=generic)",
+        "bytes": 1031412,
+        "mb": 0.984
+      }
+    ]
+  }
 }

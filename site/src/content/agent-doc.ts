@@ -225,25 +225,35 @@ export function renderIndexMarkdown(
 
   const benchmarkSection = benchmarks.measured
     ? benchmarks.categories
+        .filter((cat) => cat.rows.length > 0)
         .map((cat) => {
-          const lines = [
-            `### ${cat.label.toUpperCase()}`,
-            '',
-            cat.headline,
-            '',
-            `| Workload | garrote | Baseline | Speedup |`,
-            `| --- | --- | --- | --- |`,
-            ...cat.rows.map(
-              (row) =>
-                `| ${row.label} | ${formatMetric(row.garroteValue, row.unit)} | ${formatMetric(row.rivalValue, row.unit)} (${row.rival}) | ${formatMultiplier(row.speedup, cat.lowerIsBetter)} |`,
-            ),
-          ]
-          return lines.join('\n')
+          const hasComparison = cat.rows.some((r) => r.rivalValue !== null)
+          if (hasComparison) {
+            const lines = [
+              `### ${cat.label.toUpperCase()}`,
+              '',
+              cat.headline,
+              '',
+              `| Baseline | garrote | Baseline time | Speedup |`,
+              `| --- | --- | --- | --- |`,
+              ...cat.rows
+                .filter((row) => row.rivalValue !== null)
+                .map(
+                  (row) =>
+                    `| \`${row.rival}\` | ${formatMetric(row.garroteValue, row.unit)} | ${formatMetric(row.rivalValue!, row.unit)} | ${formatMultiplier(row.speedup, cat.lowerIsBetter)} |`,
+                ),
+            ]
+            return lines.join('\n')
+          }
+          const row = cat.rows[0]!
+          const detail =
+            row.bytes !== undefined
+              ? `${(row.bytes / (1024 * 1024)).toFixed(2)} MiB (${row.bytes.toLocaleString('en-US')} bytes)`
+              : `${formatMetric(row.garroteValue, row.unit)} mean${row.stddev !== undefined ? ` (± ${row.stddev.toFixed(2)} ${row.unit})` : ''}${row.median !== undefined ? `, ${formatMetric(row.median, row.unit)} median` : ''}`
+          return [`### ${cat.label.toUpperCase()}`, '', cat.headline, '', `- \`${row.label}\`: **${detail}**`].join('\n')
         })
         .join('\n\n')
-    : `${benchmarks.note}\n\nMethodology and scripts: [bench/](${meta.repoUrl}/tree/main/bench)\n\n| Category | garrote command | Baseline |
-| --- | --- | --- |
-${benchmarks.categories.map((cat) => `| ${cat.label} | \`${cat.garroteCommand}\` | \`${cat.rivalLabel}\` |`).join('\n')}`
+    : `${benchmarks.note}\n\nMethodology and scripts: [bench/](${meta.repoUrl}/tree/main/bench)`
 
   return `# Garrote
 

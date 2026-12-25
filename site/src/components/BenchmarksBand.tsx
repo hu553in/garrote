@@ -56,6 +56,10 @@ export function BenchmarksBand({ benchmarks, meta }: BenchmarksBandProps) {
 
         {categories.map((cat) => {
           const isActive = cat.id === activeId
+          const hasComparison = cat.rows.some((r) => r.rivalValue !== null)
+          const singleRow =
+            !hasComparison && cat.rows.length > 0 ? cat.rows[0] : null
+
           return (
             <div
               key={cat.id}
@@ -66,14 +70,16 @@ export function BenchmarksBand({ benchmarks, meta }: BenchmarksBandProps) {
             >
               <p className="bench-headline">{cat.headline}</p>
 
-              {benchmarks.measured && cat.rows.length > 0 ? (
+              {benchmarks.measured && hasComparison ? (
                 <>
                   <div className="bench-table-wrap">
                     <table className="bench-table">
                       <thead>
                         <tr>
-                          <th scope="col">workload</th>
-                          <th scope="col">garrote vs baseline</th>
+                          <th scope="col">baseline</th>
+                          <th scope="col">
+                            garrote vs baseline (shorter = faster)
+                          </th>
                           <th scope="col" className="num">
                             speedup
                           </th>
@@ -87,6 +93,7 @@ export function BenchmarksBand({ benchmarks, meta }: BenchmarksBandProps) {
                       </thead>
                       <tbody>
                         {cat.rows.map((row) => {
+                          if (row.rivalValue === null) return null
                           const maxVal = Math.max(
                             row.garroteValue,
                             row.rivalValue,
@@ -101,8 +108,10 @@ export function BenchmarksBand({ benchmarks, meta }: BenchmarksBandProps) {
                             : row.garroteValue >= row.rivalValue
 
                           return (
-                            <tr key={`${cat.id}-${row.label}-${row.rival}`}>
-                              <td className="bench-workload">{row.label}</td>
+                            <tr key={`${cat.id}-${row.label}`}>
+                              <td className="bench-workload">
+                                <code>{row.rival}</code>
+                              </td>
                               <td className="bench-bar-cell">
                                 <span
                                   className="bench-track"
@@ -128,8 +137,7 @@ export function BenchmarksBand({ benchmarks, meta }: BenchmarksBandProps) {
                                 {formatMetric(row.garroteValue, row.unit)}
                               </td>
                               <td className="num bench-val-rival col-rival-num">
-                                {formatMetric(row.rivalValue, row.unit)}{' '}
-                                <span>({row.rival})</span>
+                                {formatMetric(row.rivalValue, row.unit)}
                               </td>
                             </tr>
                           )
@@ -149,7 +157,119 @@ export function BenchmarksBand({ benchmarks, meta }: BenchmarksBandProps) {
                         ? ` · ${benchmarks.machine.os}`
                         : ''}
                     </span>
-                    <span>hyperfine --warmup 5 --runs 50</span>
+                    <span>
+                      {benchmarks.machine?.hyperfine ?? 'hyperfine'} --warmup{' '}
+                      {benchmarks.machine?.warmup ?? 5} --runs{' '}
+                      {benchmarks.machine?.runs ?? 50}
+                    </span>
+                  </div>
+                </>
+              ) : benchmarks.measured && singleRow ? (
+                <>
+                  <div className="bench-single-box">
+                    <div className="bench-single-primary">
+                      <span className="bench-single-value">
+                        {singleRow.bytes !== undefined
+                          ? `${(singleRow.bytes / (1024 * 1024)).toFixed(2)} MiB`
+                          : formatMetric(
+                              singleRow.garroteValue,
+                              singleRow.unit,
+                            )}
+                      </span>
+                      <span className="bench-single-label">
+                        <code>{singleRow.label}</code>
+                        {singleRow.stddev !== undefined && (
+                          <span className="bench-single-sub">
+                            {' '}
+                            mean ± {singleRow.stddev.toFixed(2)}{' '}
+                            {singleRow.unit}
+                          </span>
+                        )}
+                        {singleRow.bytes !== undefined && (
+                          <span className="bench-single-sub">
+                            {' '}
+                            ({singleRow.bytes.toLocaleString('en-US')} bytes)
+                          </span>
+                        )}
+                      </span>
+                    </div>
+
+                    {singleRow.median !== undefined &&
+                      singleRow.min !== undefined &&
+                      singleRow.max !== undefined && (
+                        <div className="bench-single-stats">
+                          <div>
+                            <span className="bench-stat-key">median</span>
+                            <span className="bench-stat-val">
+                              {formatMetric(singleRow.median, singleRow.unit)}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="bench-stat-key">min</span>
+                            <span className="bench-stat-val">
+                              {formatMetric(singleRow.min, singleRow.unit)}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="bench-stat-key">max</span>
+                            <span className="bench-stat-val">
+                              {formatMetric(singleRow.max, singleRow.unit)}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="bench-stat-key">runs</span>
+                            <span className="bench-stat-val">
+                              {singleRow.runs ?? 50}
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
+                    {singleRow.bytes !== undefined && (
+                      <div className="bench-single-stats">
+                        <div>
+                          <span className="bench-stat-key">exact bytes</span>
+                          <span className="bench-stat-val">
+                            {singleRow.bytes.toLocaleString('en-US')} B
+                          </span>
+                        </div>
+                        <div>
+                          <span className="bench-stat-key">target</span>
+                          <span className="bench-stat-val">
+                            {benchmarks.machine?.os ?? 'macOS'} (
+                            {benchmarks.machine?.arch ?? 'arm64'})
+                          </span>
+                        </div>
+                        <div>
+                          <span className="bench-stat-key">runtime deps</span>
+                          <span className="bench-stat-val">
+                            0 (libSystem only)
+                          </span>
+                        </div>
+                        <div>
+                          <span className="bench-stat-key">build flags</span>
+                          <span className="bench-stat-val">
+                            --release generic
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="bench-meta-foot">
+                    <span>
+                      garrote v{benchmarks.garroteVersion} · Blood v
+                      {benchmarks.bloodVersion}
+                      {benchmarks.machine?.cpu
+                        ? ` · ${benchmarks.machine.cpu}`
+                        : ''}
+                      {benchmarks.machine?.os
+                        ? ` · ${benchmarks.machine.os}`
+                        : ''}
+                    </span>
+                    <span>
+                      measured via bench/run.sh (zero fabricated rivals)
+                    </span>
                   </div>
                 </>
               ) : (
@@ -164,36 +284,6 @@ export function BenchmarksBand({ benchmarks, meta }: BenchmarksBandProps) {
                   <div className="bench-pending-track" aria-hidden="true">
                     <span>awaiting hyperfine</span>
                     <span className="bench-track" />
-                  </div>
-
-                  <div className="bench-table-wrap">
-                    <table className="spec-table">
-                      <thead>
-                        <tr>
-                          <th scope="col">suite</th>
-                          <th scope="col">garrote command</th>
-                          <th scope="col">baseline</th>
-                          <th scope="col">unit</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {categories.map((specCat) => (
-                          <tr
-                            key={specCat.id}
-                            data-active={specCat.id === cat.id ? 'true' : undefined}
-                          >
-                            <td>{specCat.label}</td>
-                            <td>
-                              <code>{specCat.garroteCommand}</code>
-                            </td>
-                            <td>
-                              <code>{specCat.rivalLabel}</code>
-                            </td>
-                            <td>{specCat.unit}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
                   </div>
                 </div>
               )}

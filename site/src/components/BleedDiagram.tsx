@@ -165,9 +165,9 @@ export function BleedDiagram() {
               fill={step === 'sigign' ? '#ff4258' : '#8a3542'}
             />
             <rect
-              x="140"
+              x="122"
               y="38"
-              width="142"
+              width="178"
               height="18"
               fill="#111010"
             />
