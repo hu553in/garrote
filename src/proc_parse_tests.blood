@@ -159,3 +159,10 @@ test "property: hex port parser matches big-endian u16" {
         parsed.len() == 1u64 && parsed[0u64].local_port == port && parsed[0u64].owner_uid == uid && parsed[0u64].inode == inode
     }
 }
+
+test "linux hidepid=2 ENOENT classification requires ESRCH from kill(pid, 0) to report Exited" {
+    assert classify_linux_stat_not_found(.AlreadyExited) == StartTokenLookup.Exited
+    assert classify_linux_stat_not_found(.PermissionDenied) == StartTokenLookup.Unavailable
+    assert classify_linux_stat_not_found(.Sent) == StartTokenLookup.Unavailable
+    assert classify_linux_stat_not_found(.Failed(13)) == StartTokenLookup.Unavailable
+}

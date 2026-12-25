@@ -28,6 +28,23 @@ pub service Platform {
     fn self_pid() -> i32;
 }
 
+pub fn posix_send_signal(pid: i32, sig: i32) -> SignalOutcome needs { PosixSignalFfi } {
+    try {
+        let _ = PosixSignalFfi.kill(pid, sig)?
+        SignalOutcome.Sent
+    } catch {
+        std.os.Errno { code } => {
+            if code == std.os.ESRCH {
+                SignalOutcome.AlreadyExited
+            } else if code == std.os.EPERM {
+                SignalOutcome.PermissionDenied
+            } else {
+                SignalOutcome.Failed(code)
+            }
+        },
+    }
+}
+
 pub fn install_sigint_handler() needs { PosixSignalFfi } {
     PosixSignalFfi.garrote_install_sigint()
 }
@@ -59,20 +76,7 @@ pub layer Platform.Live: Platform needs { std.sys.Fs, PosixSignalFfi, MacosProcF
     }
 
     fn send_signal(pid: i32, sig: i32) -> SignalOutcome {
-        try {
-            let _ = PosixSignalFfi.kill(pid, sig)?
-            SignalOutcome.Sent
-        } catch {
-            std.os.Errno { code } => {
-                if code == std.os.ESRCH {
-                    SignalOutcome.AlreadyExited
-                } else if code == std.os.EPERM {
-                    SignalOutcome.PermissionDenied
-                } else {
-                    SignalOutcome.Failed(code)
-                }
-            },
-        }
+        posix_send_signal(pid, sig)
     }
 
     fn sleep_ms(ms: u64) -> bool {

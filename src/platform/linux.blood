@@ -503,7 +503,14 @@ pub fn linux_ports_for_pids(pids: [i32], all_states: bool) -> Vec<PortBinding> n
     deduplicate_ports(raw_ports)
 }
 
-pub fn linux_get_start_token(pid: i32) -> StartTokenLookup needs { std.sys.Fs } {
+pub fn classify_linux_stat_not_found(kill0: SignalOutcome) -> StartTokenLookup {
+    match kill0 {
+        .AlreadyExited => .Exited,
+        _ => .Unavailable,
+    }
+}
+
+pub fn linux_get_start_token(pid: i32) -> StartTokenLookup needs { std.sys.Fs, PosixSignalFfi } {
     if pid <= 0 {
         return .Exited
     }
@@ -512,10 +519,13 @@ pub fn linux_get_start_token(pid: i32) -> StartTokenLookup needs { std.sys.Fs } 
         std.sys.Fs.read_into("/proc/$pid/stat", mut scratch)?
         true
     } catch {
-        std.sys.IoError { kind: .NotFound, .. } => return .Exited,
+        std.sys.IoError { kind: .NotFound, .. } => {
+            // Linux hidepid=2 returns ENOENT for inaccessible live processes; confirm exit via kill(pid, 0).
+            return classify_linux_stat_not_found(posix_send_signal(pid, 0))
+        },
         std.sys.IoError { kind: .Other { code }, .. } => {
             if code == std.os.ESRCH {
-                return .Exited
+                return classify_linux_stat_not_found(posix_send_signal(pid, 0))
             }
             return .Unavailable
         },

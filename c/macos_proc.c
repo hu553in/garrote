@@ -1,6 +1,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <libproc.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -581,7 +582,10 @@ int32_t garrote_macos_get_start_token(int32_t pid, uint64_t *out_token) {
     int ret = proc_pidinfo((pid_t)pid, PROC_PIDTBSDINFO, 1, &bsd, (int)sizeof(bsd));
     if (ret != (int)sizeof(bsd)) {
         if (errno == ESRCH) {
-            return 0;
+            errno = 0;
+            if (kill((pid_t)pid, 0) == -1 && errno == ESRCH) {
+                return 0;
+            }
         }
         return -1;
     }
