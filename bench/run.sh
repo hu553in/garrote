@@ -61,12 +61,39 @@ WARMUP="${GARROTE_BENCH_WARMUP:-5}"
 RUNS="${GARROTE_BENCH_RUNS:-50}"
 OUT_JSON="${GARROTE_BENCH_OUT:-$ROOT_DIR/bench/results.json}"
 
-# Find two free ephemeral ports
+# Find two free ephemeral ports unoccupied on both IPv4 and IPv6
 PORTS_OUT="$(python3 -c '
-import socket
-s1 = socket.socket(); s1.bind(("127.0.0.1", 0)); p1 = s1.getsockname()[1]
-s2 = socket.socket(); s2.bind(("127.0.0.1", 0)); p2 = s2.getsockname()[1]
-s1.close(); s2.close()
+import socket, subprocess
+
+def find_free_port(exclude=()):
+    for _ in range(64):
+        s4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            s4.bind(("127.0.0.1", 0))
+            p = s4.getsockname()[1]
+        finally:
+            s4.close()
+        if p in exclude:
+            continue
+        try:
+            s6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+            s6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            s6.bind(("::1", p))
+            s6.close()
+        except OSError:
+            continue
+        out = subprocess.run(
+            ["lsof", "-nP", "-ti", f"TCP:{p}", "-sTCP:LISTEN"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).stdout.strip()
+        if not out:
+            return p
+    raise RuntimeError("failed to find exclusively free ephemeral port")
+
+p1 = find_free_port()
+p2 = find_free_port(exclude=(p1,))
 print(p1, p2)
 ')"
 DISC_PORT="$(printf "%s" "$PORTS_OUT" | awk '{print $1}')"
@@ -109,12 +136,13 @@ DISC_PID=""
 
 # 2. PORT KILL benchmark (fire-and-forget dispatch latency; exit + rebind verified per sample via --conclude)
 cat > "$TMPDIR_BENCH/prep_server.py" <<'PY'
-import os, signal, socket, subprocess, sys, time
+import json, os, signal, socket, subprocess, sys, time
 
 port = int(sys.argv[1])
 pid_file = sys.argv[2]
 ready_file = sys.argv[3]
 token = sys.argv[4]
+garrote_bin = sys.argv[5]
 
 def is_our_fixture(pid, tok):
     try:
@@ -142,24 +170,31 @@ if os.path.exists(ready_file):
     os.remove(ready_file)
 
 for _ in range(100):
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        s.bind(("127.0.0.1", port))
-        s.close()
+        s4.bind(("127.0.0.1", port))
+        s4.close()
         break
     except OSError:
-        s.close()
+        s4.close()
         time.sleep(0.01)
 
 code = """
 import socket, sys, time
 port = int(sys.argv[1])
 ready = sys.argv[2]
-s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-s.bind(("127.0.0.1", port))
-s.listen(5)
+s4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s4.bind(("127.0.0.1", port))
+s4.listen(5)
+s6 = None
+try:
+    s6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    s6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+    s6.bind(("::1", port))
+    s6.listen(5)
+except OSError:
+    if s6 is not None:
+        s6.close()
 open(ready, "w").write("ok")
 time.sleep(60)
 """
@@ -171,13 +206,57 @@ p = subprocess.Popen(
     close_fds=True,
     start_new_session=True,
 )
-open(pid_file, "w").write(str(p.pid))
+open(pid_file, "w").write(f"{p.pid}\n")
 
+ready_ok = False
 for _ in range(200):
     if os.path.exists(ready_file) and os.path.getsize(ready_file) > 0:
-        sys.exit(0)
+        ready_ok = True
+        break
     time.sleep(0.01)
-sys.exit(1)
+if not ready_ok:
+    if is_our_fixture(p.pid, token):
+        os.kill(p.pid, signal.SIGKILL)
+    sys.stderr.write(f"error: fixture failed to bind port :{port}\n")
+    sys.exit(1)
+
+# Refuse the sample if ANY unrelated listener shares :port across any address family
+lsof_out = subprocess.run(
+    ["lsof", "-nP", "-ti", f"TCP:{port}", "-sTCP:LISTEN"],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.DEVNULL,
+    text=True,
+).stdout.split()
+lsof_pids = sorted({int(x) for x in lsof_out if x.isdigit()})
+g_res = subprocess.run(
+    [garrote_bin, "list", "--ports", "--json", f":{port}"],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.DEVNULL,
+    text=True,
+)
+g_ok = False
+g_pids = []
+g_hidden = []
+if g_res.returncode == 0:
+    try:
+        g_data = json.loads(g_res.stdout)
+        g_pids = sorted({int(pr["pid"]) for pr in g_data.get("processes", [])})
+        g_hidden = g_data.get("hidden_ports", [])
+        g_ok = True
+    except Exception:
+        g_ok = False
+
+if lsof_pids != [p.pid] or not g_ok or g_pids != [p.pid] or g_hidden:
+    if is_our_fixture(p.pid, token):
+        try:
+            os.kill(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    sys.stderr.write(
+        f"error: refusing sample on :{port}; expected sole fixture [{p.pid}], "
+        f"lsof={lsof_pids}, garrote={g_pids}, hidden={g_hidden}\n"
+    )
+    sys.exit(1)
 PY
 
 cat > "$TMPDIR_BENCH/conclude_server.py" <<'PY'
@@ -279,7 +358,7 @@ export GARROTE_BENCH_TOKEN="$BENCH_TOKEN"
 export GARROTE_BENCH_KILL_PORT="$KILL_PORT"
 
 # shellcheck disable=SC2016
-PREP_CMD='python3 "$GARROTE_BENCH_PREP" "$GARROTE_BENCH_KILL_PORT" "$GARROTE_BENCH_PIDFILE" "$GARROTE_BENCH_READYFILE" "$GARROTE_BENCH_TOKEN"'
+PREP_CMD='python3 "$GARROTE_BENCH_PREP" "$GARROTE_BENCH_KILL_PORT" "$GARROTE_BENCH_PIDFILE" "$GARROTE_BENCH_READYFILE" "$GARROTE_BENCH_TOKEN" "$GARROTE_BENCH_BIN"'
 # shellcheck disable=SC2016
 CONCLUDE_CMD='python3 "$GARROTE_BENCH_CONCLUDE" "$GARROTE_BENCH_KILL_PORT" "$GARROTE_BENCH_PIDFILE" "$GARROTE_BENCH_READYFILE" "$GARROTE_BENCH_TOKEN"'
 # shellcheck disable=SC2016
@@ -295,8 +374,8 @@ KILL_ARGS=(
   --cleanup "$CLEAN_CMD"
   --export-json "$TMPDIR_BENCH/kill.json"
   -n "garrote -s TERM :<port>" '"$GARROTE_BENCH_BIN" -s TERM ":$GARROTE_BENCH_KILL_PORT"'
-  -n "lsof -nP -ti TCP:<port> -sTCP:LISTEN | xargs kill" 'lsof -nP -ti "TCP:$GARROTE_BENCH_KILL_PORT" -sTCP:LISTEN | xargs kill'
-  -n "lsof -ti TCP:<port> -sTCP:LISTEN | xargs kill" 'lsof -ti "TCP:$GARROTE_BENCH_KILL_PORT" -sTCP:LISTEN | xargs kill'
+  -n "lsof -nP -ti TCP:<port> -sTCP:LISTEN | xargs kill" 'read -r want < "$GARROTE_BENCH_PIDFILE" && got="$(lsof -nP -ti "TCP:$GARROTE_BENCH_KILL_PORT" -sTCP:LISTEN)" && [ "$got" = "$want" ] && kill "$got"'
+  -n "lsof -ti TCP:<port> -sTCP:LISTEN | xargs kill" 'read -r want < "$GARROTE_BENCH_PIDFILE" && got="$(lsof -ti "TCP:$GARROTE_BENCH_KILL_PORT" -sTCP:LISTEN)" && [ "$got" = "$want" ] && kill "$got"'
 )
 if command -v killport >/dev/null 2>&1; then
   # shellcheck disable=SC2016

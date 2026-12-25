@@ -38,7 +38,22 @@ import time
 garrote = sys.argv[1]
 tmpdir = sys.argv[2]
 children = []
-extra_pids = []
+extra_pids = {}
+
+def kill_if_token_matches(pid, token):
+    try:
+        cmd = subprocess.check_output(
+            ["ps", "-ww", "-p", str(pid), "-o", "command="],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+    except Exception:
+        return
+    if token in cmd:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
 
 def spawn_py(code, extra_args=None, env=None):
     cmd = [sys.executable, "-c", code] + (extra_args or [])
@@ -158,35 +173,40 @@ time.sleep(30)
 
     # 4. Forking parent WITHOUT --tree kills only parent; children survive
     kids_file4 = os.path.join(tmpdir, "kids4.txt")
+    tok4 = f"garrote_e2e_notree_{os.getpid()}"
     p4 = spawn_py(f"""
 import subprocess, sys, time
-c1 = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
-c2 = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+c1 = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", {tok4!r}, "1"])
+c2 = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", {tok4!r}, "2"])
 open({kids_file4!r}, "w").write(f"{{c1.pid}} {{c2.pid}}")
 time.sleep(30)
 """)
     c4_pids = [int(x) for x in wait_file(kids_file4).split()]
-    extra_pids.extend(c4_pids)
+    for cp in c4_pids:
+        extra_pids[cp] = tok4
     r4 = run_garrote("--timeout", "400ms", str(p4.pid))
     assert r4.returncode == 0, f"notree rc={r4.returncode} stderr={r4.stderr}"
     p4.wait(timeout=3)
     assert is_alive(c4_pids[0]) and is_alive(c4_pids[1]), "children should survive without --tree"
     for cp in c4_pids:
-        os.kill(cp, signal.SIGKILL)
+        kill_if_token_matches(cp, tok4)
+        extra_pids.pop(cp, None)
     print("  PASS: forking parent without --tree kills only parent")
 
     # 5. Forking parent WITH --tree kills parent AND both children
     kids_file5 = os.path.join(tmpdir, "kids5.txt")
+    tok5 = f"garrote_e2e_tree_{os.getpid()}"
     p5 = spawn_py(f"""
 import signal, subprocess, sys, time
 signal.signal(signal.SIGINT, signal.SIG_IGN)
-c1 = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN); time.sleep(30)"])
-c2 = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN); time.sleep(30)"])
+c1 = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN); time.sleep(30)", {tok5!r}, "1"])
+c2 = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN); time.sleep(30)", {tok5!r}, "2"])
 open({kids_file5!r}, "w").write(f"{{c1.pid}} {{c2.pid}}")
 time.sleep(30)
 """)
     c5_pids = [int(x) for x in wait_file(kids_file5).split()]
-    extra_pids.extend(c5_pids)
+    for cp in c5_pids:
+        extra_pids[cp] = tok5
     r5 = run_garrote("--tree", "--timeout", "400ms", str(p5.pid))
     assert r5.returncode == 0, f"tree rc={r5.returncode} stderr={r5.stderr}"
     p5.wait(timeout=3)
@@ -194,17 +214,41 @@ time.sleep(30)
     while time.monotonic() < deadline and (is_alive(c5_pids[0]) or is_alive(c5_pids[1])):
         time.sleep(0.05)
     assert not is_alive(c5_pids[0]) and not is_alive(c5_pids[1]), f"tree children survived: {c5_pids}"
+    for cp in c5_pids:
+        extra_pids.pop(cp, None)
     print("  PASS: forking parent with --tree kills entire subtree")
 
     # 6. Ephemeral TCP LISTEN holder + list --ports --json + kill + re-bind verification
     port_file = os.path.join(tmpdir, "port.txt")
     p6 = spawn_py(f"""
 import socket, time
-s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-s.bind(("127.0.0.1", 0))
-s.listen(5)
-port = s.getsockname()[1]
+sockets = []
+port = None
+for _ in range(32):
+    s4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s4.bind(("127.0.0.1", 0))
+    cand = s4.getsockname()[1]
+    s4.listen(5)
+    s6 = None
+    try:
+        s6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        s6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        s6.bind(("::1", cand))
+        s6.listen(5)
+    except OSError:
+        if s6 is not None:
+            s6.close()
+        s4.close()
+        continue
+    sockets = [s4, s6]
+    port = cand
+    break
+if port is None:
+    s4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s4.bind(("127.0.0.1", 0))
+    s4.listen(5)
+    port = s4.getsockname()[1]
+    sockets = [s4]
 open({port_file!r}, "w").write(str(port))
 time.sleep(30)
 """)
@@ -217,6 +261,13 @@ time.sleep(30)
     matched_proc = [pr for pr in dl["processes"] if pr["pid"] == p6.pid]
     assert len(matched_proc) == 1, f"expected pid {p6.pid} in list --ports: {dl}"
     assert f"tcp:{port}" in matched_proc[0]["ports"], matched_proc[0]
+
+    # Verify exclusive ownership of :port across all addresses before sending any kill signal
+    rp_check = run_garrote("list", "--ports", "--json", f":{port}")
+    assert rp_check.returncode == 0, f"exclusive port check rc={rp_check.returncode} stderr={rp_check.stderr}"
+    dp_check = json.loads(rp_check.stdout)
+    assert dp_check["hidden_ports"] == [], f"unexpected hidden listener on :{port}: {dp_check}"
+    assert [pr["pid"] for pr in dp_check["processes"]] == [p6.pid], f"unrelated listener on :{port}: {dp_check}"
 
     rk = run_garrote(f":{port}", "--json")
     assert rk.returncode == 0, f"kill port rc={rk.returncode} stdout={rk.stdout} stderr={rk.stderr}"
@@ -463,11 +514,8 @@ finally:
                 p.wait(timeout=1)
             except Exception:
                 pass
-    for pid in extra_pids:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except Exception:
-            pass
+    for pid, tok in list(extra_pids.items()):
+        kill_if_token_matches(pid, tok)
 
 print("ALL LIVE E2E TESTS PASSED!")
 PY

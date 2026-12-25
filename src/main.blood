@@ -15,6 +15,15 @@ priv fn has_error_result(results: Vec<KillResultJson>) -> bool {
 
 priv fn run_list_cmd(opts: ListOpts) -> u8 needs { Platform, std.sys.Stdio } {
     let res = resolve_list(opts)
+    if Platform.is_interrupted() {
+        if opts.json {
+            let report = build_list_report(res, "interrupted")
+            write_stdout_line(std.json.encode(report))
+        } else {
+            write_stderr_line("garrote: interrupted")
+        }
+        return 130u8
+    }
     let has_targets = opts.targets.len() > 0u64
 
     let (status, exit_code): (str, u8) = if has_targets {
@@ -40,6 +49,32 @@ priv fn run_list_cmd(opts: ListOpts) -> u8 needs { Platform, std.sys.Stdio } {
 
 priv fn run_kill_cmd(opts: KillOpts) -> u8 needs { Platform, std.sys.Stdio } {
     let (plan, snap) = resolve_kill_plan(opts)
+    if Platform.is_interrupted() {
+        let int_results: Vec<KillResultJson> = []
+        for b in plan.blocked_results {
+            int_results.push(b.clone())
+        }
+        for c in plan.candidates {
+            int_results.push(make_no_signal_result(c.proc, c.ports, "interrupted", .None))
+        }
+        let report = KillReportJson {
+            version: 1u32,
+            command: "kill",
+            status: "interrupted",
+            dry_run: opts.dry_run,
+            results: int_results,
+            skipped: plan.skipped,
+            unmatched: plan.unmatched,
+            hidden_ports: plan.hidden_ports,
+            inaccessible_count: plan.inaccessible_count,
+        }
+        if opts.json {
+            write_stdout_line(std.json.encode(report))
+        } else {
+            write_stderr_line("garrote: interrupted")
+        }
+        return 130u8
+    }
 
     let has_candidates = plan.candidates.len() > 0u64
     let has_blocked = plan.blocked_results.len() > 0u64
@@ -108,6 +143,25 @@ priv fn run_kill_cmd(opts: KillOpts) -> u8 needs { Platform, std.sys.Stdio } {
             }
         }
         let has_err = has_hidden || has_error_result(results)
+        if Platform.is_interrupted() {
+            let report = KillReportJson {
+                version: 1u32,
+                command: "kill",
+                status: "interrupted",
+                dry_run: true,
+                results: [],
+                skipped: dry_skipped,
+                unmatched: plan.unmatched,
+                hidden_ports: plan.hidden_ports,
+                inaccessible_count: plan.inaccessible_count,
+            }
+            if opts.json {
+                write_stdout_line(std.json.encode(report))
+            } else {
+                write_stderr_line("garrote: interrupted")
+            }
+            return 130u8
+        }
         let status = if has_err { "partial_error" } else { "dry_run" }
         let code: u8 = if has_err { 3u8 } else { 0u8 }
         let report = KillReportJson {

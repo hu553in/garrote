@@ -227,3 +227,12 @@ test "json v1 encoding of Option<str> null and Some" {
     assert std.text.contains(encoded, r#""final_signal":"SIGTERM""#)
     assert std.text.contains(encoded, r#""error":null"#)
 }
+
+test "parse_duration_ms preserves sub-millisecond-digit precision for minutes and hours" {
+    assert parse_duration_ms("0.0015h")? == 5400u64
+    assert parse_duration_ms("0.0005h")? == 1800u64
+    assert parse_duration_ms("0.0025m")? == 150u64
+    assert parse_duration_ms("1.25s")? == 1250u64
+    assert parse_duration_ms("24h")? == 86400000u64
+    assert expect_err(["--timeout", "24.0001h", ":3000"]).message != "UNEXPECTED_OK"
+}

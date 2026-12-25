@@ -10,6 +10,12 @@ on:
       - 'package.blood'
       - '.github/workflows/site.yml'
   workflow_call:
+    inputs:
+      ref:
+        description: 'Optional commit SHA or tag ref to deploy'
+        required: false
+        type: string
+        default: ''
     secrets:
       CLOUDFLARE_API_TOKEN:
         required: false
@@ -33,6 +39,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4

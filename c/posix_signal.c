@@ -5,6 +5,7 @@
 #include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/select.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -70,10 +71,43 @@ int32_t garrote_read_tty_line(uint8_t *buf, size_t cap, int32_t *out_len) {
     size_t max_store = cap > (size_t)INT32_MAX ? (size_t)INT32_MAX : cap;
     size_t len = 0;
     int got_any = 0;
+
+    sigset_t block_set;
+    sigset_t old_set;
+    sigset_t wait_set;
+    sigemptyset(&block_set);
+    sigaddset(&block_set, SIGINT);
+
     for (;;) {
+        if (sigprocmask(SIG_BLOCK, &block_set, &old_set) != 0) {
+            return -1;
+        }
+        if (g_garrote_interrupted != 0) {
+            sigprocmask(SIG_SETMASK, &old_set, NULL);
+            return -2;
+        }
+        wait_set = old_set;
+        sigdelset(&wait_set, SIGINT);
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(STDIN_FILENO, &rfds);
+        int ready = pselect(STDIN_FILENO + 1, &rfds, NULL, NULL, NULL, &wait_set);
+        int saved_errno = errno;
+        sigprocmask(SIG_SETMASK, &old_set, NULL);
+
         if (g_garrote_interrupted != 0) {
             return -2;
         }
+        if (ready < 0) {
+            if (saved_errno == EINTR) {
+                continue;
+            }
+            return -1;
+        }
+        if (ready == 0 || !FD_ISSET(STDIN_FILENO, &rfds)) {
+            continue;
+        }
+
         uint8_t ch = 0;
         ssize_t n = read(STDIN_FILENO, &ch, 1);
         if (n < 0) {

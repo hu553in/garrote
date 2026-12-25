@@ -14,6 +14,7 @@ pub enum SafeSignalResult {
     ExitedBeforeSignal,
     PermissionDenied,
     BlockedGuardrail,
+    Interrupted,
     Failed(i32),
 }
 
@@ -93,6 +94,9 @@ pub fn evaluate_guardrail(
 }
 
 pub fn safe_send_signal(pid: i32, expected_token: u64, sig: i32) -> SafeSignalResult needs { Platform } {
+    if Platform.is_interrupted() {
+        return .Interrupted
+    }
     if !is_valid_kill_pid(pid) {
         return .BlockedGuardrail
     }
@@ -103,6 +107,9 @@ pub fn safe_send_signal(pid: i32, expected_token: u64, sig: i32) -> SafeSignalRe
                 return .ExitedBeforeSignal
             }
         },
+    }
+    if Platform.is_interrupted() {
+        return .Interrupted
     }
     match Platform.send_signal(pid, sig) {
         .Sent => .Sent,

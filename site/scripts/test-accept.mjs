@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { negotiateAccept } from '../src/lib/accept.ts'
+import { normalizeBenchmarks } from '../src/lib/benchmarks.ts'
 
 const cases = [
   { name: 'null header defaults to html', header: null, expected: 'html' },
@@ -135,6 +136,26 @@ const cases = [
     header: 'application/json',
     expected: 'not-acceptable',
   },
+  {
+    name: 'unsupported markdown variant=Original;q=1 does not override plain markdown;q=0',
+    header: 'text/markdown;variant=Original;q=1, text/markdown;q=0, text/html;q=0.7',
+    expected: 'html',
+  },
+  {
+    name: 'unsupported markdown variant alone returns not-acceptable',
+    header: 'text/markdown;variant=Original',
+    expected: 'not-acceptable',
+  },
+  {
+    name: 'unsupported html media parameter alone returns not-acceptable',
+    header: 'text/html;level=2',
+    expected: 'not-acceptable',
+  },
+  {
+    name: 'RFC 9110 accept-ext parameters after q are permitted',
+    header: 'text/markdown;q=0.9;ext="a,b";flag, text/html;q=0.5',
+    expected: 'markdown',
+  },
 ]
 
 let passed = 0
@@ -148,4 +169,29 @@ for (const tc of cases) {
   passed += 1
 }
 
-console.log(`accept.ts: ${passed}/${cases.length} cases passed`)
+// Verify custom / Linux benchmark binary provenance makes no Mach-O or generic release claims
+const customLinux = normalizeBenchmarks({
+  generated_at: '2026-12-25T10:00:00Z',
+  environment: {
+    os: 'Linux 6.8.0',
+    arch: 'x86_64',
+    cpu: 'AMD EPYC',
+    blood_version: 'blood 0.0.22',
+    garrote_version: 'garrote 0.1.0',
+    hyperfine_version: 'hyperfine 2.0.0',
+    built_by_bench: false,
+    warmup: 5,
+    runs: 50,
+  },
+  benchmarks: {
+    binary_size: [{ name: 'garrote (custom binary: garrote-dev)', bytes: 950000, mb: 0.906 }],
+  },
+})
+const sizeCat = customLinux.categories.find((c) => c.id === 'binary-size')
+assert.ok(sizeCat, 'binary-size category missing')
+assert.equal(customLinux.machine?.builtByBench, false)
+assert.ok(!sizeCat.headline.includes('Mach-O'), `custom Linux headline leaked Mach-O: ${sizeCat.headline}`)
+assert.ok(!sizeCat.headline.includes('BLOOD_CPU=generic'), `custom binary headline claimed generic release: ${sizeCat.headline}`)
+assert.ok(!sizeCat.garroteCommand.includes('--release'), `custom binary command claimed --release: ${sizeCat.garroteCommand}`)
+
+console.log(`accept.ts + benchmarks.ts: ${passed}/${cases.length} Accept cases + provenance checks passed`)

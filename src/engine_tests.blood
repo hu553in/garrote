@@ -920,3 +920,113 @@ test "engine: human output sanitizes control chars and preserves raw cmdline in 
         assert lrep.processes[0u64].cmdline == nasty_cmd
     }
 }
+
+test "engine: tree rescan revalidates tracked children that execve into protected daemon" {
+    let daemon_name = protected_daemon_name_for_host()
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = fake_state_empty()
+        st.procs.push(mk_proc(3100, 1, "sup", "supervisor"))
+        st.procs.push(mk_proc(3101, 3100, "helper", "helper"))
+        st.rules.push(.IgnoreSignal { pid: 3100, sig: std.sys.Signal.number(.Int) })
+        st.rules.push(.IgnoreSignal { pid: 3100, sig: std.sys.Signal.number(.Term) })
+        st.rules.push(.IgnoreSignal { pid: 3101, sig: std.sys.Signal.number(.Term) })
+        // Child keeps same PID + start_token across execve into protected daemon during T1 and spawns a sub-child
+        st.exec_changes.push(FakeExecChange {
+            at_ms: 150u64,
+            pid: 3101,
+            new_name: daemon_name.clone(),
+            new_cmdline: "$daemon_name --nofork",
+            applied: false,
+        })
+        st.delayed_spawns.push(FakeDelayedSpawn {
+            at_ms: 200u64,
+            proc: mk_proc(3102, 3101, "daemon-child", "daemon-child"),
+            spawned: false,
+        })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "--timeout", "1000ms", "pid:3100", "--json"]) == 0u8
+        let sigs = FakePlatformControl.sent_signals()
+        for s in sigs {
+            assert s.pid != 3101
+            assert s.pid != 3102
+        }
+        let alive = FakePlatformControl.alive_pids()
+        assert alive.contains(3101)
+        assert alive.contains(3102)
+        let rep = std.json.decode<KillReportJson>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert rep.skipped.len() == 1u64
+        assert rep.skipped[0u64].pid == 3101
+        assert rep.skipped[0u64].reason == "protected_daemon"
+    }
+}
+
+test "engine: Ctrl-C during token lookup or initial snapshot sends zero signals and exits 130" {
+    // 1. SIGINT arrives during get_start_token right before SIGKILL / -s dispatch
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = fake_state_empty()
+        st.procs.push(mk_proc(3200, 1, "app", "app"))
+        st.interrupt_on_token_lookup = .Some(1u32)
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["-9", "pid:3200", "--json"]) == 130u8
+        assert FakePlatformControl.sent_signals().len() == 0u64
+        let rep = std.json.decode<KillReportJson>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert rep.status == "interrupted"
+    }
+
+    // 2. SIGINT arrives during initial snapshot on --dry-run
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = fake_state_empty()
+        st.procs.push(mk_proc(3210, 1, "app", "app"))
+        st.interrupt_on_snapshot_call = .Some(1u32)
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--dry-run", "--json", "pid:3210"]) == 130u8
+        assert FakePlatformControl.sent_signals().len() == 0u64
+        let rep = std.json.decode<KillReportJson>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert rep.status == "interrupted"
+    }
+
+    // 3. SIGINT arrives during initial snapshot on list
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = fake_state_empty()
+        st.procs.push(mk_proc(3220, 1, "app", "app"))
+        st.interrupt_on_snapshot_call = .Some(1u32)
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["list", "--json", "pid:3220"]) == 130u8
+        let lrep = std.json.decode<ListReportJson>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert lrep.status == "interrupted"
+    }
+}
+
+test "engine: bleed parent-first SIGKILL holds even when clock advances during root dispatch" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = fake_state_empty()
+        st.procs.push(mk_proc(3300, 1, "parent", "parent"))
+        st.procs.push(mk_proc(3301, 3300, "child", "child"))
+        st.clock_step_on_signal_ms = 25u64
+        st.rules.push(.IgnoreSignal { pid: 3300, sig: std.sys.Signal.number(.Int) })
+        st.rules.push(.IgnoreSignal { pid: 3300, sig: std.sys.Signal.number(.Term) })
+        st.rules.push(.IgnoreSignal { pid: 3301, sig: std.sys.Signal.number(.Term) })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "--timeout", "1000ms", "pid:3300", "--json"]) == 0u8
+        let sigs = FakePlatformControl.sent_signals()
+        let parent_kill_idx: i64 = -1i64
+        let child_kill_idx: i64 = -1i64
+        for i in 0u64..sigs.len() {
+            if sigs[i].sig == std.sys.SIGKILL {
+                if sigs[i].pid == 3300 && parent_kill_idx < 0i64 {
+                    parent_kill_idx = i.to_i64()
+                }
+                if sigs[i].pid == 3301 && child_kill_idx < 0i64 {
+                    child_kill_idx = i.to_i64()
+                }
+            }
+        }
+        assert parent_kill_idx >= 0i64 && child_kill_idx >= 0i64
+        assert parent_kill_idx < child_kill_idx
+    }
+}

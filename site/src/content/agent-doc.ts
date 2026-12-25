@@ -113,7 +113,7 @@ export const CLI_SHOWCASE_EXAMPLES: readonly CliShowcaseExample[] = [
     label: 'agent / json',
     command: 'garrote --dry-run --json :3000 :8080',
     summary:
-      'Stable v1 JSON envelope on stdout (diagnostics on stderr). Strictly non-interactive; >1 name/cmd/regex matches exit 4 without prompting unless --yes is passed.',
+      'Stable v1 JSON envelope on stdout (diagnostics on stderr). Strictly non-interactive; --dry-run bypasses confirmation, while live runs with >1 name/cmd/regex matches exit 4 without prompting unless --yes is passed.',
     lines: [
       { text: '{', tone: 'dim' },
       { text: '  "version": 1,', tone: 'hi' },
@@ -314,7 +314,7 @@ Multiple targets are resolved and deduplicated by \`(pid, start_token)\`.
 | \`--timeout <DUR>\` | \`4s\` | Escalation budget (\`100ms..24h\`, e.g. \`500ms\`, \`10s\`, \`1m\`) |
 | \`-t\`, \`--tree\` | Off | Recursively terminate \`ppid\` descendants with rescan between stages and parent-first \`SIGKILL\` |
 | \`-f\`, \`--full\` | Off | Match bare text targets against full \`cmdline\` |
-| \`-y\`, \`--yes\` | Off | Skip confirmation when a name/cmd/regex target matches >1 processes (1 match runs immediately; required for >1 matches in non-TTY / \`--json\`) |
+| \`-y\`, \`--yes\` | Off | Skip confirmation when a name/cmd/regex target matches >1 processes (1 match and \`--dry-run\` bypass confirmation; required for live >1 matches in non-TTY / \`--json\`) |
 | \`-i\`, \`--interactive\` | Off | Force confirmation prompt even for a single match |
 | \`-n\`, \`--dry-run\` | Off | Resolve targets and run guardrails without sending any signals |
 | \`--json\` | Off | Emit JSON v1 on stdout, diagnostics on stderr; always non-interactive |
@@ -371,9 +371,13 @@ ${GUARDRAIL_ITEMS.map((item) => `- **${item.title}:** ${item.description} (\`${i
 }
 \`\`\`
 
-\`status\` values for \`kill\`: \`"ok"\`, \`"dry_run"\`, \`"needs_confirmation"\` (exit 4), \`"partial_error"\` (exit 3), \`"not_found"\` (exit 1), \`"interrupted"\` (exit 130).
-
-When \`hidden_ports\` is non-empty (for example \`{"port": 80, "proto": "tcp", "owner_uid": 0, "hint": "retry with sudo"}\`) or any result has an error \`outcome\` (\`permission_denied\`, \`blocked_guardrail\`, \`zombie\`, \`survived_sigkill\`), \`status\` is \`"partial_error"\` and the exit code is \`3\`. Guardrailed matches (for example \`{"pid": 2019, "name": "node", "reason": "ancestor"}\` or \`protected_daemon\`) are recorded in \`skipped\`.
+\`status\` precedence for \`kill\`:
+1. \`"interrupted"\` (exit \`130\`) if \`SIGINT\` arrived during target resolution, confirmation, or signal execution.
+2. \`"not_found"\` (exit \`1\`) if nothing matched and no blocked, skipped, or hidden-port entries exist.
+3. \`"partial_error"\` (exit \`3\`) if zero killable candidates remain (all targets were blocked by guardrails, zombies, skipped, or hidden ports).
+4. Under \`--dry-run\` (which bypasses confirmation), \`"partial_error"\` (exit \`3\`) when \`hidden_ports\` or error results exist, otherwise \`"dry_run"\` (exit \`0\`).
+5. \`"needs_confirmation"\` (exit \`4\`) when live ambiguous \`>1\` matches require confirmation in non-TTY or \`--json\` without \`--yes\` (evaluated before execution even when \`hidden_ports\` or blocked results are also present).
+6. After execution, \`"partial_error"\` (exit \`3\`) when \`hidden_ports\` is non-empty (for example \`{"port": 80, "proto": "tcp", "owner_uid": 0, "hint": "retry with sudo"}\`) or any result has an error \`outcome\` (\`permission_denied\`, \`blocked_guardrail\`, \`zombie\`, \`survived_sigkill\`), otherwise \`"ok"\` (exit \`0\`). Guardrailed matches (for example \`{"pid": 2019, "name": "node", "reason": "ancestor"}\` or \`protected_daemon\`) are recorded in \`skipped\`.
 
 ### List (\`garrote list --ports --json\`)
 

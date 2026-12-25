@@ -236,20 +236,24 @@ export function BenchmarksBand({ benchmarks, meta }: BenchmarksBandProps) {
                         <div>
                           <span className="bench-stat-key">target</span>
                           <span className="bench-stat-val">
-                            {benchmarks.machine?.os ?? 'macOS'} (
-                            {benchmarks.machine?.arch ?? 'arm64'})
+                            {benchmarks.machine?.os ?? 'unknown OS'}
+                            {benchmarks.machine?.arch
+                              ? ` (${benchmarks.machine.arch})`
+                              : ''}
                           </span>
                         </div>
                         <div>
-                          <span className="bench-stat-key">runtime deps</span>
+                          <span className="bench-stat-key">external tools</span>
                           <span className="bench-stat-val">
-                            0 (libSystem only)
+                            0 (no lsof, ps, or VM)
                           </span>
                         </div>
                         <div>
-                          <span className="bench-stat-key">build flags</span>
+                          <span className="bench-stat-key">build</span>
                           <span className="bench-stat-val">
-                            --release generic
+                            {benchmarks.machine?.builtByBench
+                              ? '--release (BLOOD_CPU=generic)'
+                              : 'custom binary'}
                           </span>
                         </div>
                       </div>

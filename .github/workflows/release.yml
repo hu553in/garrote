@@ -146,9 +146,13 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Publish GitHub Release & Homebrew Tap
+    name: Publish GitHub Release
     needs: build
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      plain_version: ${{ steps.meta.outputs.plain_version }}
+      commit_sha: ${{ steps.verify.outputs.commit_sha }}
     steps:
       - name: Validate and resolve version tag
         id: meta
@@ -181,6 +185,7 @@ jobs:
           fetch-depth: 0
 
       - name: Verify checked-out tag commit
+        id: verify
         shell: bash
         env:
           VERSION: ${{ steps.meta.outputs.version }}
@@ -192,6 +197,7 @@ jobs:
             echo "error: HEAD ($HEAD_COMMIT) does not match refs/tags/$VERSION ($TAG_COMMIT)" >&2
             exit 1
           fi
+          echo "commit_sha=$TAG_COMMIT" >> "$GITHUB_OUTPUT"
 
       - name: Download release archives
         uses: actions/download-artifact@v4
@@ -220,12 +226,31 @@ jobs:
             --title "garrote $VERSION" \
             --generate-notes
 
+  homebrew-tap:
+    name: Update Homebrew Tap
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Download published SHA256SUMS.txt
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh release download "$VERSION" --repo "$REPO" -p SHA256SUMS.txt -D dist
+          cat dist/SHA256SUMS.txt
+
       - name: Update hu553in/homebrew-tap formula
         shell: bash
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          VERSION: ${{ steps.meta.outputs.version }}
-          PLAIN_VERSION: ${{ steps.meta.outputs.plain_version }}
+          VERSION: ${{ needs.release.outputs.version }}
+          PLAIN_VERSION: ${{ needs.release.outputs.plain_version }}
         run: |
           set -euo pipefail
           if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
@@ -286,4 +311,6 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/site.yml
+    with:
+      ref: ${{ needs.release.outputs.commit_sha }}
     secrets: inherit

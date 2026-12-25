@@ -123,7 +123,13 @@ function parseMediaRange(rawRange: string): MediaRange | null {
     if (!seg) continue
 
     const eq = seg.indexOf('=')
-    if (eq <= 0) {
+    if (eq < 0) {
+      if (seenQ && TOKEN_RE.test(seg)) {
+        continue
+      }
+      return null
+    }
+    if (eq === 0) {
       return null
     }
 
@@ -146,12 +152,19 @@ function parseMediaRange(rawRange: string): MediaRange | null {
       continue
     }
 
+    if (seenQ) {
+      continue
+    }
+
     if (key === 'charset') {
       if (parsedVal.value.toLowerCase() !== 'utf-8') {
         return null
       }
       charsetMatched = true
+      continue
     }
+
+    return null
   }
 
   return { type, subtype, q, charsetMatched }

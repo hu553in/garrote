@@ -48,6 +48,7 @@ export interface BenchmarkMachine {
   cpu?: string
   date?: string
   hyperfine?: string
+  builtByBench?: boolean
   warmup?: number
   runs?: number
 }
@@ -84,6 +85,7 @@ interface RawResultsFile {
     blood_version?: unknown
     garrote_version?: unknown
     hyperfine_version?: unknown
+    built_by_bench?: unknown
     warmup?: unknown
     runs?: unknown
   }
@@ -214,6 +216,9 @@ export function normalizeBenchmarks(input: unknown): BenchmarkData {
   const env = raw.environment ?? {}
   const b = raw.benchmarks ?? {}
 
+  const builtByBench = env.built_by_bench === true
+  const sizeRowName = toStr(b.binary_size?.[0]?.name)
+
   const categories: BenchmarkCategory[] = [
     {
       id: 'port-discovery',
@@ -251,12 +256,15 @@ export function normalizeBenchmarks(input: unknown): BenchmarkData {
     {
       id: 'binary-size',
       label: 'binary size',
-      headline:
-        'Single self-contained --release executable (BLOOD_CPU=generic, valid Mach-O ad-hoc signature, zero dependencies).',
+      headline: builtByBench
+        ? 'Single self-contained --release executable built with BLOOD_CPU=generic (unstripped).'
+        : 'Measured size of the custom binary passed to bench/run.sh.',
       unit: 'KB',
       lowerIsBetter: true,
-      garroteCommand: 'blood build garrote.main --release',
-      rivalLabel: 'self-contained binary',
+      garroteCommand: builtByBench
+        ? 'BLOOD_CPU=generic blood build garrote.main --release'
+        : sizeRowName || 'custom binary',
+      rivalLabel: builtByBench ? 'self-contained binary' : 'custom binary',
       rows: buildSizeRows(b.binary_size),
     },
   ]
@@ -269,6 +277,7 @@ export function normalizeBenchmarks(input: unknown): BenchmarkData {
         cpu: toStr(env.cpu) || undefined,
         date: toStr(raw.generated_at) || undefined,
         hyperfine: toStr(env.hyperfine_version) || undefined,
+        builtByBench,
         warmup: toNum(env.warmup) ?? undefined,
         runs: toNum(env.runs) ?? undefined,
       }

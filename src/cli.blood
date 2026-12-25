@@ -186,15 +186,15 @@ priv fn parse_scaled_duration_ms(
             if whole == max_whole && has_nonzero_after {
                 fail cli_fail("timeout '$raw' exceeds maximum 86400s (86400000ms)", false)
             }
-            let frac_thousandths: u64 = 0u64
-            let scale: u64 = 100u64
-            let flen = if pair.after.len() < 3u64 { pair.after.len() } else { 3u64 }
+            let frac_val: u64 = 0u64
+            let scale: u64 = 1u64
+            let flen = if pair.after.len() < 9u64 { pair.after.len() } else { 9u64 }
             for i in 0u64..flen {
                 let digit = (std.text.byte(pair.after, i) - 48u8).to_u64()
-                frac_thousandths = frac_thousandths + digit * scale
-                scale = scale / 10u64
+                frac_val = frac_val * 10u64 + digit
+                scale = scale * 10u64
             }
-            whole * unit_ms + frac_thousandths * (unit_ms / 1000u64)
+            whole * unit_ms + (frac_val * unit_ms) / scale
         },
     }
 }

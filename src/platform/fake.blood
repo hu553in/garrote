@@ -22,6 +22,14 @@ pub struct FakeDelayedSpawn {
     pub spawned: bool
 }
 
+pub struct FakeExecChange {
+    pub at_ms: u64
+    pub pid: i32
+    pub new_name: str
+    pub new_cmdline: str
+    pub applied: bool
+}
+
 @derive(Copy)
 pub struct FakeTokenChange {
     pub pid: i32
@@ -44,15 +52,19 @@ pub struct FakeState {
     pub interrupted: bool
     pub interrupt_at_ms: Option<u64>
     pub interrupt_on_snapshot_call: Option<u32>
+    pub interrupt_on_token_lookup: Option<u32>
     pub interrupt_after_signals: Option<u64>
+    pub clock_step_on_signal_ms: u64
     pub tty_lines: Vec<TtyLine>
     pub tty_line_idx: u64
     pub rules: Vec<FakeSignalRule>
     pub delayed_spawns: Vec<FakeDelayedSpawn>
+    pub exec_changes: Vec<FakeExecChange>
     pub token_changes: Vec<FakeTokenChange>
     pub pending_exits: Vec<FakePendingExit>
     pub sent_signals: Vec<RecordedSignal>
     pub snapshot_calls: u32
+    pub token_lookup_calls: u32
     pub ports_for_pids_calls: u32
 }
 
@@ -66,15 +78,19 @@ pub fn fake_state_empty() -> FakeState {
         interrupted: false,
         interrupt_at_ms: .None,
         interrupt_on_snapshot_call: .None,
+        interrupt_on_token_lookup: .None,
         interrupt_after_signals: .None,
+        clock_step_on_signal_ms: 0u64,
         tty_lines: [],
         tty_line_idx: 0u64,
         rules: [],
         delayed_spawns: [],
+        exec_changes: [],
         token_changes: [],
         pending_exits: [],
         sent_signals: [],
         snapshot_calls: 0u32,
+        token_lookup_calls: 0u32,
         ports_for_pids_calls: 0u32,
     }
 }
@@ -121,6 +137,17 @@ priv fn fake_apply_due_events(mut st: FakeState) {
             st.procs.push(sp.proc.clone())
         }
     }
+    for ec in mut st.exec_changes {
+        if !ec.applied && st.now_ms >= ec.at_ms {
+            ec.applied = true
+            for p in mut st.procs {
+                if p.pid == ec.pid {
+                    p.name = ec.new_name.clone()
+                    p.cmdline = ec.new_cmdline.clone()
+                }
+            }
+        }
+    }
 }
 
 priv fn fake_proc_exists(st: FakeState, pid: i32) -> bool {
@@ -135,6 +162,9 @@ priv fn fake_proc_exists(st: FakeState, pid: i32) -> bool {
 priv fn fake_handle_signal(mut st: FakeState, pid: i32, sig: i32) -> SignalOutcome {
     fake_apply_due_events(mut st)
     if sig != 0 {
+        if st.clock_step_on_signal_ms > 0u64 {
+            st.now_ms = st.now_ms + st.clock_step_on_signal_ms
+        }
         st.sent_signals.push(RecordedSignal {
             pid: pid,
             sig: sig,
@@ -341,6 +371,12 @@ pub layer Platform.Fake: Platform, FakePlatformControl needs { std.sys.Stdio } {
     fn get_start_token(pid: i32) -> Option<u64> {
         std.sync.Shared.with_mutex(state, |mut st| {
             fake_apply_due_events(mut st)
+            st.token_lookup_calls = st.token_lookup_calls + 1u32
+            if st.interrupt_on_token_lookup is .Some(n) {
+                if st.token_lookup_calls == n {
+                    st.interrupted = true
+                }
+            }
             for tc in mut st.token_changes {
                 if tc.pid == pid && !tc.applied {
                     tc.applied = true

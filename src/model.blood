@@ -156,6 +156,7 @@ pub struct TreeNode {
     pub ports: Vec<str>
     pub is_root: bool
     pub depth: u32
+    pub explicit_pid: bool
 }
 
 pub struct TreePlan {

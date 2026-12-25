@@ -22,10 +22,12 @@ priv struct TrackedProc {
     ports: Vec<str>
     is_root: bool
     depth: u32
+    explicit_pid: bool
     root_skips_int: bool
     stage: BleedStage
     deadline_ms: u64
     done: bool
+    dropped_guardrail: bool
     outcome: str
     final_signal: Option<str>
     stages: Vec<str>
@@ -39,6 +41,7 @@ priv fn new_tracked(
     ports: Vec<str>,
     is_root: bool,
     depth: u32,
+    explicit_pid: bool,
     root_skips_int: bool,
     stage: BleedStage,
     start_ms: u64,
@@ -48,10 +51,12 @@ priv fn new_tracked(
         ports: ports.clone(),
         is_root: is_root,
         depth: depth,
+        explicit_pid: explicit_pid,
         root_skips_int: root_skips_int,
         stage: stage,
         deadline_ms: start_ms,
         done: false,
+        dropped_guardrail: false,
         outcome: "",
         final_signal: .None,
         stages: [],
@@ -90,6 +95,9 @@ priv fn to_result_json(t: TrackedProc) -> KillResultJson {
 }
 
 priv fn is_tracked_alive(t: TrackedProc) -> bool needs { Platform } {
+    if Platform.is_interrupted() {
+        return true
+    }
     match Platform.get_start_token(t.proc.pid) {
         .None => return false,
         .Some(actual) => {
@@ -97,6 +105,9 @@ priv fn is_tracked_alive(t: TrackedProc) -> bool needs { Platform } {
                 return false
             }
         },
+    }
+    if Platform.is_interrupted() {
+        return true
     }
     match Platform.send_signal(t.proc.pid, 0) {
         .AlreadyExited => false,
@@ -118,12 +129,14 @@ priv fn perm_denied_msg(p: ProcessInfo) -> str {
     "pid ${p.pid} (${p.name}, uid=${p.uid}): permission denied, retry with sudo"
 }
 
-priv fn apply_signal_to_tracked(mut t: TrackedProc, sig_num: i32, sig_name: str, now_ms: u64) needs { Platform } {
+priv fn apply_signal_to_tracked(mut t: TrackedProc, sig_num: i32, sig_name: str, now_ms: u64) -> bool needs { Platform } {
     match safe_send_signal(t.proc.pid, t.proc.start_token, sig_num) {
         .Sent => {
             t.stages.push(sig_name.clone())
             t.final_signal = .Some(sig_name.clone())
+            true
         },
+        .Interrupted => false,
         .ExitedBeforeSignal => {
             t.done = true
             t.end_ms = now_ms
@@ -132,24 +145,28 @@ priv fn apply_signal_to_tracked(mut t: TrackedProc, sig_num: i32, sig_name: str,
             } else {
                 t.outcome = "killed"
             }
+            true
         },
         .PermissionDenied => {
             t.done = true
             t.end_ms = now_ms
             t.outcome = "permission_denied"
             t.error = .Some(perm_denied_msg(t.proc))
+            true
         },
         .BlockedGuardrail => {
             t.done = true
             t.end_ms = now_ms
             t.outcome = "blocked_guardrail"
             t.error = .Some("refused pid ${t.proc.pid} by guardrail")
+            true
         },
         .Failed(code) => {
             t.done = true
             t.end_ms = now_ms
             t.outcome = "permission_denied"
             t.error = .Some("pid ${t.proc.pid}: kill failed with errno $code")
+            true
         },
     }
 }
@@ -169,7 +186,11 @@ priv fn poll_until_dead(mut tracked: Vec<TrackedProc>, budget_ms: u64) -> bool n
             if t.done {
                 continue
             }
-            if !is_tracked_alive(t) {
+            let alive = is_tracked_alive(t)
+            if Platform.is_interrupted() {
+                return false
+            }
+            if !alive {
                 t.done = true
                 t.end_ms = now
                 if t.stages.len() == 0u64 {
@@ -200,6 +221,26 @@ priv fn poll_until_dead(mut tracked: Vec<TrackedProc>, budget_ms: u64) -> bool n
     }
 }
 
+priv fn has_living_ancestor_pending_kill(idx: u64, tracked: Vec<TrackedProc>, pid_to_idx: Map<i32, u64>) -> bool {
+    let seen: Set<i32> = Set.new()
+    let _ = seen.insert(tracked[idx].proc.pid)
+    let cur = tracked[idx].proc.ppid
+    let hops: u32 = 0u32
+    while hops < 1024u32 && cur > 1 {
+        if !seen.insert(cur) {
+            break
+        }
+        let .Some(aidx) = pid_to_idx.lookup(cur) else { break }
+        let anc = tracked[aidx]
+        if !anc.done && anc.stage != .NeedKill && anc.stage != .WaitKill {
+            return true
+        }
+        cur = anc.proc.ppid
+        hops = hops + 1u32
+    }
+    false
+}
+
 priv fn merge_rescan_descendants(
     mut tracked: Vec<TrackedProc>,
     self_pid: i32,
@@ -213,26 +254,66 @@ priv fn merge_rescan_descendants(
         return
     }
     let ancestors = build_ancestor_set(snap.procs, self_pid)
-    let known_pids: Set<i32> = Set.new()
-    let seed_tokens: Map<i32, u64> = Map.new()
-    let seed_depth_map: Map<i32, u32> = Map.new()
-    for t in tracked {
-        let _ = known_pids.insert(t.proc.pid)
-        if !t.done && t.stage == trigger_stage {
-            seed_tokens.insert(t.proc.pid, t.proc.start_token)
-            seed_depth_map.insert(t.proc.pid, t.depth)
-        }
+    let snap_by_pid: Map<i32, u64> = Map.new()
+    for i in 0u64..snap.procs.len() {
+        snap_by_pid.insert(snap.procs[i].pid, i)
     }
+
+    let now = Platform.now_ms()
+    let known_pids: Set<i32> = Set.new()
     let seed_pids: Vec<i32> = []
     let seed_depths: Vec<u32> = []
-    for p in snap.procs {
-        if seed_tokens.lookup(p.pid) is .Some(tok) {
-            if tok == p.start_token {
-                seed_pids.push(p.pid)
-                seed_depths.push(seed_depth_map.lookup(p.pid) ?? 0u32)
-            }
+
+    for t in mut tracked {
+        let _ = known_pids.insert(t.proc.pid)
+        if t.done {
+            continue
+        }
+        let .Some(pidx) = snap_by_pid.lookup(t.proc.pid) else { continue }
+        let cur_proc = snap.procs[pidx]
+        if cur_proc.start_token != t.proc.start_token {
+            continue
+        }
+        match evaluate_guardrail(cur_proc, t.explicit_pid, self_pid, ancestors, os) {
+            .Allow => {
+                if t.stage == trigger_stage {
+                    seed_pids.push(t.proc.pid)
+                    seed_depths.push(t.depth)
+                }
+            },
+            .Skip(reason) => {
+                t.done = true
+                t.end_ms = now
+                t.proc = cur_proc.clone()
+                push_skipped_dedup(mut skipped, cur_proc.pid, cur_proc.name, reason)
+                if t.stages.len() == 0u64 {
+                    t.dropped_guardrail = true
+                } else {
+                    t.outcome = "blocked_guardrail"
+                    t.error = .Some("pid ${cur_proc.pid} (${cur_proc.name}): became protected ($reason)")
+                }
+            },
+            .BlockHard(msg) => {
+                t.done = true
+                t.end_ms = now
+                t.proc = cur_proc.clone()
+                t.outcome = "blocked_guardrail"
+                t.error = .Some(msg)
+            },
+            .Zombie(ppid) => {
+                t.done = true
+                t.end_ms = now
+                t.proc = cur_proc.clone()
+                if t.stages.len() > 0u64 {
+                    t.outcome = "killed"
+                } else {
+                    t.outcome = "zombie"
+                    t.error = .Some("pid ${cur_proc.pid} is a zombie (cannot kill; reap parent ppid=$ppid)")
+                }
+            },
         }
     }
+
     if seed_pids.len() == 0u64 {
         return
     }
@@ -248,7 +329,7 @@ priv fn merge_rescan_descendants(
     )
     for pair in desc {
         if known_pids.insert(pair.0.pid) {
-            tracked.push(new_tracked(pair.0, [], false, pair.1, false, trigger_stage, start_ms))
+            tracked.push(new_tracked(pair.0, [], false, pair.1, false, false, trigger_stage, start_ms))
         }
     }
 }
@@ -267,7 +348,9 @@ priv fn mark_interrupted(mut tracked: Vec<TrackedProc>) needs { Platform } {
 priv fn collect_results(tracked: Vec<TrackedProc>) -> Vec<KillResultJson> {
     let out: Vec<KillResultJson> = Vec.with_capacity(tracked.len())
     for t in tracked {
-        out.push(to_result_json(t))
+        if !t.dropped_guardrail {
+            out.push(to_result_json(t))
+        }
     }
     out
 }
@@ -305,14 +388,14 @@ pub fn execute_kill(
                 skips_by_pid.lookup(node.proc.ppid) ?? false
             }
             skips_by_pid.insert(node.proc.pid, skips_int)
-            tracked.push(new_tracked(node.proc, node.ports, node.is_root, node.depth, skips_int, .WaitT1, start_ms))
+            tracked.push(new_tracked(node.proc, node.ports, node.is_root, node.depth, node.explicit_pid, skips_int, .WaitT1, start_ms))
         }
     } else {
         let seen_pids: Set<i32> = Set.new()
         for c in candidates {
             if seen_pids.insert(c.proc.pid) {
                 let skips_int = (c.proc.sig_ign_mask & SIGINT_IGN_BIT) != 0u64
-                tracked.push(new_tracked(c.proc, c.ports, true, 0u32, skips_int, .WaitT1, start_ms))
+                tracked.push(new_tracked(c.proc, c.ports, true, 0u32, c.explicit_pid, skips_int, .WaitT1, start_ms))
             }
         }
     }
@@ -328,7 +411,9 @@ pub fn execute_kill(
                     return interrupted_outcome(mut tracked, exec_skipped)
                 }
                 let now = Platform.now_ms()
-                apply_signal_to_tracked(mut t, sig_num, sig_name, now)
+                if !apply_signal_to_tracked(mut t, sig_num, sig_name, now) {
+                    return interrupted_outcome(mut tracked, exec_skipped)
+                }
                 if !t.done {
                     t.done = true
                     t.end_ms = Platform.now_ms()
@@ -359,7 +444,9 @@ pub fn execute_kill(
                             return interrupted_outcome(mut tracked, exec_skipped)
                         }
                         let now = Platform.now_ms()
-                        apply_signal_to_tracked(mut t, std.sys.SIGKILL, "SIGKILL", now)
+                        if !apply_signal_to_tracked(mut t, std.sys.SIGKILL, "SIGKILL", now) {
+                            return interrupted_outcome(mut tracked, exec_skipped)
+                        }
                     }
                 }
                 d = d + 1u32
@@ -391,6 +478,7 @@ pub fn execute_kill(
             let t2_ms = timeout_ms - t1_ms
             let sigint_num = std.sys.Signal.number(.Int)
             let sigterm_num = std.sys.Signal.number(.Term)
+            let subtree_t1_deadline: Map<i32, u64> = Map.new()
 
             for t in mut tracked {
                 if t.done {
@@ -401,7 +489,9 @@ pub fn execute_kill(
                         return interrupted_outcome(mut tracked, exec_skipped)
                     }
                     let now = Platform.now_ms()
-                    apply_signal_to_tracked(mut t, sigterm_num, "SIGTERM", now)
+                    if !apply_signal_to_tracked(mut t, sigterm_num, "SIGTERM", now) {
+                        return interrupted_outcome(mut tracked, exec_skipped)
+                    }
                     t.stage = .WaitT2
                     t.deadline_ms = now + t2_ms
                 } else if t.is_root {
@@ -409,12 +499,17 @@ pub fn execute_kill(
                         return interrupted_outcome(mut tracked, exec_skipped)
                     }
                     let now = Platform.now_ms()
-                    apply_signal_to_tracked(mut t, sigint_num, "SIGINT", now)
+                    if !apply_signal_to_tracked(mut t, sigint_num, "SIGINT", now) {
+                        return interrupted_outcome(mut tracked, exec_skipped)
+                    }
                     t.stage = .WaitT1
                     t.deadline_ms = now + t1_ms
+                    subtree_t1_deadline.insert(t.proc.pid, t.deadline_ms)
                 } else {
+                    let dl = subtree_t1_deadline.lookup(t.proc.ppid) ?? (Platform.now_ms() + t1_ms)
                     t.stage = .WaitT1
-                    t.deadline_ms = start_ms + t1_ms
+                    t.deadline_ms = dl
+                    subtree_t1_deadline.insert(t.proc.pid, dl)
                 }
             }
 
@@ -430,7 +525,11 @@ pub fn execute_kill(
                     if t.done {
                         continue
                     }
-                    if !is_tracked_alive(t) {
+                    let alive = is_tracked_alive(t)
+                    if Platform.is_interrupted() {
+                        return interrupted_outcome(mut tracked, exec_skipped)
+                    }
+                    if !alive {
                         t.done = true
                         t.end_ms = now
                         if t.stages.len() == 0u64 {
@@ -457,6 +556,15 @@ pub fn execute_kill(
                 let cur = Platform.now_ms()
                 let any_due_term = false
                 let any_due_kill = false
+                let max_stage_depth: u32 = 0u32
+                let pid_to_idx: Map<i32, u64> = Map.new()
+                for i in 0u64..tracked.len() {
+                    pid_to_idx.insert(tracked[i].proc.pid, i)
+                    if tracked[i].depth > max_stage_depth {
+                        max_stage_depth = tracked[i].depth
+                    }
+                }
+
                 for t in mut tracked {
                     if t.done {
                         continue
@@ -464,15 +572,28 @@ pub fn execute_kill(
                     if t.stage == .WaitT1 && cur >= t.deadline_ms {
                         t.stage = .NeedTerm
                         any_due_term = true
-                    } else if t.stage == .WaitT2 && cur >= t.deadline_ms {
-                        t.stage = .NeedKill
-                        any_due_kill = true
                     } else if t.stage == .WaitKill && cur >= t.deadline_ms {
                         t.done = true
                         t.end_ms = cur
                         t.outcome = "survived_sigkill"
                         t.error = .Some("process survived SIGKILL (possibly uninterruptible D state)")
                     }
+                }
+
+                let kd: u32 = 0u32
+                while kd <= max_stage_depth {
+                    for i in 0u64..tracked.len() {
+                        if tracked[i].done || tracked[i].depth != kd || tracked[i].stage != .WaitT2 {
+                            continue
+                        }
+                        if cur >= tracked[i].deadline_ms
+                            && !has_living_ancestor_pending_kill(i, tracked, pid_to_idx)
+                        {
+                            tracked[i].stage = .NeedKill
+                            any_due_kill = true
+                        }
+                    }
+                    kd = kd + 1u32
                 }
 
                 let sent_wave = false
@@ -491,7 +612,9 @@ pub fn execute_kill(
                             return interrupted_outcome(mut tracked, exec_skipped)
                         }
                         let sig_now = Platform.now_ms()
-                        apply_signal_to_tracked(mut t, sigterm_num, "SIGTERM", sig_now)
+                        if !apply_signal_to_tracked(mut t, sigterm_num, "SIGTERM", sig_now) {
+                            return interrupted_outcome(mut tracked, exec_skipped)
+                        }
                         t.stage = .WaitT2
                         t.deadline_ms = sig_now + t2_ms
                         sent_wave = true
@@ -521,7 +644,9 @@ pub fn execute_kill(
                                 return interrupted_outcome(mut tracked, exec_skipped)
                             }
                             let sig_now = Platform.now_ms()
-                            apply_signal_to_tracked(mut t, std.sys.SIGKILL, "SIGKILL", sig_now)
+                            if !apply_signal_to_tracked(mut t, std.sys.SIGKILL, "SIGKILL", sig_now) {
+                                return interrupted_outcome(mut tracked, exec_skipped)
+                            }
                             t.stage = .WaitKill
                             t.deadline_ms = sig_now + SIGKILL_WAIT_MS
                             sent_wave = true
@@ -535,9 +660,15 @@ pub fn execute_kill(
                     continue
                 }
 
+                let now2 = Platform.now_ms()
                 let next_deadline: Option<u64> = .None
+                let any_still_active = false
                 for t in tracked {
                     if t.done {
+                        continue
+                    }
+                    any_still_active = true
+                    if t.stage == .WaitT2 && t.deadline_ms <= now2 {
                         continue
                     }
                     next_deadline = match next_deadline {
@@ -545,7 +676,7 @@ pub fn execute_kill(
                         .Some(prev) => if t.deadline_ms < prev { .Some(t.deadline_ms) } else { .Some(prev) },
                     }
                 }
-                let .Some(nearest) = next_deadline else {
+                if !any_still_active {
                     if Platform.is_interrupted() {
                         return interrupted_outcome(mut tracked, exec_skipped)
                     }
@@ -556,12 +687,16 @@ pub fn execute_kill(
                     }
                 }
 
-                let now2 = Platform.now_ms()
-                if now2 >= nearest {
-                    continue
+                let wait_ms = match next_deadline {
+                    .Some(nearest) => {
+                        if now2 >= nearest {
+                            continue
+                        }
+                        let rem = nearest - now2
+                        if backoff < rem { backoff } else { rem }
+                    },
+                    .None => backoff,
                 }
-                let rem = nearest - now2
-                let wait_ms = if backoff < rem { backoff } else { rem }
                 if !Platform.sleep_ms(wait_ms) || Platform.is_interrupted() {
                     return interrupted_outcome(mut tracked, exec_skipped)
                 }

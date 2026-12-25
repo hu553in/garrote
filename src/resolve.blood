@@ -452,6 +452,7 @@ pub fn build_initial_tree_plan(
                 ports: c.ports.clone(),
                 is_root: true,
                 depth: 0u32,
+                explicit_pid: c.explicit_pid,
             })
             q_pids.push(c.proc.pid)
             q_depths.push(0u32)
@@ -479,6 +480,7 @@ pub fn build_initial_tree_plan(
                         ports: cc.ports.clone(),
                         is_root: false,
                         depth: cur_depth + 1u32,
+                        explicit_pid: cc.explicit_pid,
                     })
                     q_pids.push(child.pid)
                     q_depths.push(cur_depth + 1u32)
@@ -492,6 +494,7 @@ pub fn build_initial_tree_plan(
                                 ports: pstrs,
                                 is_root: false,
                                 depth: cur_depth + 1u32,
+                                explicit_pid: false,
                             })
                             q_pids.push(child.pid)
                             q_depths.push(cur_depth + 1u32)
@@ -515,6 +518,7 @@ pub fn build_initial_tree_plan(
                     ports: c.ports.clone(),
                     is_root: true,
                     depth: 0u32,
+                    explicit_pid: c.explicit_pid,
                 })
                 q_pids.push(c.proc.pid)
                 q_depths.push(0u32)
