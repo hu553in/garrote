@@ -133,82 +133,103 @@ pub fn parse_signal_str(raw: str) -> (i32, str) fails { CliError } {
     fail cli_fail("invalid signal '$raw': expected INT, TERM, KILL, HUP, QUIT, USR1, USR2, or 1..31", false)
 }
 
+priv fn parse_scaled_duration_ms(
+    raw: str,
+    num_str: str,
+    unit_ms: u64,
+    max_whole: u64,
+) -> u64 fails { CliError } {
+    if num_str.len() == 0u64 {
+        fail cli_fail("invalid timeout '$raw'", false)
+    }
+    let split_opt: Option<std.text.Pair> = try {
+        .Some(std.text.split_once(num_str, ".")?)
+    } catch {
+        std.NotFound {} => .None,
+    }
+    match split_opt {
+        .None => {
+            if !is_all_ascii_digits(num_str) {
+                fail cli_fail("invalid timeout '$raw': expected e.g. 500ms, 4s, 1m, or 1h", false)
+            }
+            let whole = try {
+                std.text.parse_u64(num_str)?
+            } catch {
+                std.Malformed { .. } => fail cli_fail("invalid timeout '$raw'", false),
+                std.Overflow {} => fail cli_fail("timeout '$raw' is too large", false),
+            }
+            if whole > max_whole {
+                fail cli_fail("timeout '$raw' exceeds maximum 86400s (86400000ms)", false)
+            }
+            whole * unit_ms
+        },
+        .Some(pair) => {
+            if !is_all_ascii_digits(pair.before) || !is_all_ascii_digits(pair.after) {
+                fail cli_fail("invalid timeout '$raw': expected e.g. 1.5s, 500ms, 1.5m, or 0.5h", false)
+            }
+            let whole = try {
+                std.text.parse_u64(pair.before)?
+            } catch {
+                std.Malformed { .. } => fail cli_fail("invalid timeout '$raw'", false),
+                std.Overflow {} => fail cli_fail("timeout '$raw' is too large", false),
+            }
+            if whole > max_whole {
+                fail cli_fail("timeout '$raw' exceeds maximum 86400s (86400000ms)", false)
+            }
+            let has_nonzero_after = for i in 0u64..pair.after.len() {
+                if std.text.byte(pair.after, i) != 48u8 {
+                    break true
+                }
+            } else {
+                false
+            }
+            if whole == max_whole && has_nonzero_after {
+                fail cli_fail("timeout '$raw' exceeds maximum 86400s (86400000ms)", false)
+            }
+            let frac_thousandths: u64 = 0u64
+            let scale: u64 = 100u64
+            let flen = if pair.after.len() < 3u64 { pair.after.len() } else { 3u64 }
+            for i in 0u64..flen {
+                let digit = (std.text.byte(pair.after, i) - 48u8).to_u64()
+                frac_thousandths = frac_thousandths + digit * scale
+                scale = scale / 10u64
+            }
+            whole * unit_ms + frac_thousandths * (unit_ms / 1000u64)
+        },
+    }
+}
+
 pub fn parse_duration_ms(raw: str) -> u64 fails { CliError } {
     if raw.len() == 0u64 {
         fail cli_fail("empty timeout value", false)
     }
-    if std.text.ends_with(raw, "ms") {
+    let ms: u64 = if std.text.ends_with(raw, "ms") {
         let num_str = raw[..raw.len() - 2u64]
         if !is_all_ascii_digits(num_str) {
-            fail cli_fail("invalid timeout '$raw': expected e.g. 500ms or 4s", false)
+            fail cli_fail("invalid timeout '$raw': expected e.g. 500ms, 4s, 1m, or 1h", false)
         }
-        let ms = try {
+        try {
             std.text.parse_u64(num_str)?
         } catch {
             std.Malformed { .. } => fail cli_fail("invalid timeout '$raw'", false),
             std.Overflow {} => fail cli_fail("timeout '$raw' is too large", false),
         }
-        if ms < MIN_TIMEOUT_MS {
-            fail cli_fail("timeout '$raw' must be at least 100ms", false)
-        }
-        return ms
+    } else if std.text.ends_with(raw, "s") {
+        parse_scaled_duration_ms(raw, raw[..raw.len() - 1u64], 1000u64, 86400u64)?
+    } else if std.text.ends_with(raw, "m") {
+        parse_scaled_duration_ms(raw, raw[..raw.len() - 1u64], 60000u64, 1440u64)?
+    } else if std.text.ends_with(raw, "h") {
+        parse_scaled_duration_ms(raw, raw[..raw.len() - 1u64], 3600000u64, 24u64)?
+    } else {
+        fail cli_fail("invalid timeout '$raw': specify units 'ms', 's', 'm', or 'h' (e.g. 500ms, 4s, 1m)", false)
     }
-    if std.text.ends_with(raw, "s") {
-        let num_str = raw[..raw.len() - 1u64]
-        if num_str.len() == 0u64 {
-            fail cli_fail("invalid timeout '$raw'", false)
-        }
-        let split_opt: Option<std.text.Pair> = try {
-            .Some(std.text.split_once(num_str, ".")?)
-        } catch {
-            std.NotFound {} => .None,
-        }
-        let ms: u64 = match split_opt {
-            .None => {
-                if !is_all_ascii_digits(num_str) {
-                    fail cli_fail("invalid timeout '$raw': expected e.g. 500ms or 4s", false)
-                }
-                let secs = try {
-                    std.text.parse_u64(num_str)?
-                } catch {
-                    std.Malformed { .. } => fail cli_fail("invalid timeout '$raw'", false),
-                    std.Overflow {} => fail cli_fail("timeout '$raw' is too large", false),
-                }
-                if secs > 86400u64 {
-                    fail cli_fail("timeout '$raw' exceeds maximum 86400s", false)
-                }
-                secs * 1000u64
-            },
-            .Some(pair) => {
-                if !is_all_ascii_digits(pair.before) || !is_all_ascii_digits(pair.after) {
-                    fail cli_fail("invalid timeout '$raw': expected e.g. 1.5s or 500ms", false)
-                }
-                let secs = try {
-                    std.text.parse_u64(pair.before)?
-                } catch {
-                    std.Malformed { .. } => fail cli_fail("invalid timeout '$raw'", false),
-                    std.Overflow {} => fail cli_fail("timeout '$raw' is too large", false),
-                }
-                if secs > 86400u64 {
-                    fail cli_fail("timeout '$raw' exceeds maximum 86400s", false)
-                }
-                let frac_ms: u64 = 0u64
-                let scale: u64 = 100u64
-                let flen = if pair.after.len() < 3u64 { pair.after.len() } else { 3u64 }
-                for i in 0u64..flen {
-                    let digit = (std.text.byte(pair.after, i) - 48u8).to_u64()
-                    frac_ms = frac_ms + digit * scale
-                    scale = scale / 10u64
-                }
-                secs * 1000u64 + frac_ms
-            },
-        }
-        if ms < MIN_TIMEOUT_MS {
-            fail cli_fail("timeout '$raw' must be at least 100ms", false)
-        }
-        return ms
+    if ms < MIN_TIMEOUT_MS {
+        fail cli_fail("timeout '$raw' must be at least 100ms", false)
     }
-    fail cli_fail("invalid timeout '$raw': specify units 'ms' or 's' (e.g. 500ms, 4s)", false)
+    if ms > MAX_TIMEOUT_MS {
+        fail cli_fail("timeout '$raw' exceeds maximum 86400s (86400000ms)", false)
+    }
+    ms
 }
 
 priv fn validate_regex(pat: str) fails { CliError } {

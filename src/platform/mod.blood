@@ -1,10 +1,18 @@
 namespace garrote;
 
+@derive(std.Eq, std.Show)
+pub enum TtyLine {
+    Line(str),
+    Eof,
+    Interrupted,
+}
+
 extern service PosixSignalFfi {
     fn garrote_install_sigint() = "garrote_install_sigint";
     fn garrote_was_interrupted() -> i32 = "garrote_was_interrupted";
     fn garrote_sleep_ms(ms: u64) -> i32 = "garrote_sleep_ms";
     fn garrote_monotonic_ms() -> u64 = "garrote_monotonic_ms";
+    fn garrote_read_tty_line(mut buf: [u8], mut out_len: i32) -> i32 = "garrote_read_tty_line";
     fn kill(pid: i32, sig: i32) -> i32 fails { std.os.Errno } = "kill";
 }
 
@@ -15,6 +23,7 @@ pub service Platform {
     fn send_signal(pid: i32, sig: i32) -> SignalOutcome;
     fn sleep_ms(ms: u64) -> bool;
     fn is_interrupted() -> bool;
+    fn read_tty_line() -> TtyLine;
     fn now_ms() -> u64;
     fn self_pid() -> i32;
 }
@@ -72,6 +81,22 @@ pub layer Platform.Live: Platform needs { std.sys.Fs, PosixSignalFfi, MacosProcF
 
     fn is_interrupted() -> bool {
         PosixSignalFfi.garrote_was_interrupted() != 0
+    }
+
+    fn read_tty_line() -> TtyLine {
+        let buf = std.bytes.Bytes.with_capacity(4096u64)
+        buf.resize(4096u64, 0u8)
+        let dst = buf.slice_mut(0u64, 4096u64)
+        let out_len: i32 = 0
+        let rc = PosixSignalFfi.garrote_read_tty_line(mut dst, mut out_len)
+        if rc == -2 || PosixSignalFfi.garrote_was_interrupted() != 0 {
+            return .Interrupted
+        }
+        if rc <= 0 {
+            return .Eof
+        }
+        let n = if out_len > 0 { out_len.to_u64() } else { 0u64 }
+        .Line(std.text.from_utf8_lossy(buf.view_range(0u64, n)))
     }
 
     fn now_ms() -> u64 {

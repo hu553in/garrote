@@ -15,6 +15,7 @@ pub struct ProcStatusParsed {
     pub rss_bytes: u64
     pub sig_ign_mask: u64
     pub has_vm_size: bool
+    pub kthread: Option<bool>
 }
 
 @derive(Copy, std.Eq, std.Show)
@@ -139,6 +140,7 @@ pub fn parse_proc_status(raw: [u8]) -> ProcStatusParsed {
     let rss_bytes: u64 = 0u64
     let sig_ign_mask: u64 = 0u64
     let has_vm_size = false
+    let kthread: Option<bool> = .None
 
     let lines = std.text.split(text, "\n")
     for line in lines {
@@ -175,6 +177,13 @@ pub fn parse_proc_status(raw: [u8]) -> ProcStatusParsed {
             if parse_hex_u64(val) is .Some(mask) {
                 sig_ign_mask = mask
             }
+        } else if std.text.starts_with(line, "Kthread:") {
+            let val = std.text.trim(line[8u64..])
+            if val == "1" {
+                kthread = .Some(true)
+            } else if val == "0" {
+                kthread = .Some(false)
+            }
         }
     }
     ProcStatusParsed {
@@ -182,17 +191,18 @@ pub fn parse_proc_status(raw: [u8]) -> ProcStatusParsed {
         rss_bytes: rss_bytes,
         sig_ign_mask: sig_ign_mask,
         has_vm_size: has_vm_size,
+        kthread: kthread,
     }
 }
 
-pub fn is_linux_kernel_thread(pid: i32, ppid: i32, state: ProcState, has_vm_size: bool) -> bool {
+pub fn is_linux_kernel_thread(state: ProcState, has_vm_size: bool, kthread: Option<bool>) -> bool {
     if state == ProcState.Zombie {
         return false
     }
-    if pid == 2 || ppid == 2 {
-        return true
+    match kthread {
+        .Some(is_kt) => is_kt,
+        .None => !has_vm_size,
     }
-    !has_vm_size
 }
 
 pub fn parse_proc_net_tcp(raw: [u8], all_states: bool) -> Vec<NetSocketEntry> {
@@ -424,9 +434,9 @@ priv fn linux_snapshot(scan_all_ports: bool, all_states: bool) -> Snapshot needs
         let status = if read_proc_file("/proc/$pid/status", mut scratch) {
             parse_proc_status(scratch.view_of())
         } else {
-            ProcStatusParsed { uid: 0u32, rss_bytes: 0u64, sig_ign_mask: 0u64, has_vm_size: false }
+            ProcStatusParsed { uid: 0u32, rss_bytes: 0u64, sig_ign_mask: 0u64, has_vm_size: false, kthread: .None }
         }
-        if is_linux_kernel_thread(pid, stat.ppid, stat.state, status.has_vm_size) {
+        if is_linux_kernel_thread(stat.state, status.has_vm_size, status.kthread) {
             continue
         }
         let cmdline = if read_proc_file("/proc/$pid/cmdline", mut scratch) {

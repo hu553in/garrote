@@ -3,6 +3,7 @@ namespace garrote;
 pub const VERSION: str = "0.1.0"
 pub const DEFAULT_TIMEOUT_MS: u64 = 4000u64
 pub const MIN_TIMEOUT_MS: u64 = 100u64
+pub const MAX_TIMEOUT_MS: u64 = 86400000u64
 pub const SIGKILL_WAIT_MS: u64 = 1000u64
 pub const MAX_PID: i64 = 2147483647i64
 pub const MIN_PID: i64 = 2i64
@@ -148,6 +149,18 @@ pub struct Candidate {
     pub proc: ProcessInfo
     pub ports: Vec<str>
     pub explicit_pid: bool
+}
+
+pub struct TreeNode {
+    pub proc: ProcessInfo
+    pub ports: Vec<str>
+    pub is_root: bool
+    pub depth: u32
+}
+
+pub struct TreePlan {
+    pub nodes: Vec<TreeNode>
+    pub skipped: Vec<SkippedJson>
 }
 
 pub struct ResolvedPlan {

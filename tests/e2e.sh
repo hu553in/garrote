@@ -19,28 +19,30 @@ cleanup() {
 }
 trap cleanup EXIT
 
-pass() {
-  printf "  PASS: %s\n" "$1"
-}
-
 echo "Running live E2E tests against $GARROTE"
 
 python3 - "$GARROTE" "$TMPDIR_E2E" <<'PY'
+import fcntl
 import json
 import os
+import pty
+import select
+import shutil
 import signal
 import socket
 import subprocess
 import sys
+import termios
 import time
 
 garrote = sys.argv[1]
 tmpdir = sys.argv[2]
 children = []
+extra_pids = []
 
-def spawn_py(code, extra_args=None):
+def spawn_py(code, extra_args=None, env=None):
     cmd = [sys.executable, "-c", code] + (extra_args or [])
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     children.append(p)
     return p
 
@@ -70,6 +72,19 @@ def is_alive(pid):
         return False
     except PermissionError:
         return True
+
+def wait_zombie_state(pid, timeout=3.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        out = subprocess.check_output(
+            ["ps", "-o", "state=", "-p", str(pid)],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        if out.startswith("Z"):
+            return True
+        time.sleep(0.02)
+    return False
 
 try:
     # 1. Cooperative child exits on SIGINT (stage 1 only)
@@ -107,11 +122,11 @@ time.sleep(30)
     assert d2["status"] == "ok", d2
     assert d2["results"][0]["outcome"] == "killed", d2
     assert d2["results"][0]["final_signal"] == "SIGKILL", d2
-    # On Linux SigIgn skips SIGINT; on macOS full SIGINT -> SIGTERM -> SIGKILL
+    # On Linux SigIgn strictly skips SIGINT; on macOS full SIGINT -> SIGTERM -> SIGKILL
     if sys.platform == "darwin":
         assert d2["results"][0]["stages"] == ["SIGINT", "SIGTERM", "SIGKILL"], d2
     else:
-        assert d2["results"][0]["stages"] in (["SIGTERM", "SIGKILL"], ["SIGINT", "SIGTERM", "SIGKILL"]), d2
+        assert d2["results"][0]["stages"] == ["SIGTERM", "SIGKILL"], d2
     p2.wait(timeout=3)
     print("  PASS: stubborn child escalates to SIGKILL with --timeout 400ms")
 
@@ -151,6 +166,7 @@ open({kids_file4!r}, "w").write(f"{{c1.pid}} {{c2.pid}}")
 time.sleep(30)
 """)
     c4_pids = [int(x) for x in wait_file(kids_file4).split()]
+    extra_pids.extend(c4_pids)
     r4 = run_garrote("--timeout", "400ms", str(p4.pid))
     assert r4.returncode == 0, f"notree rc={r4.returncode} stderr={r4.stderr}"
     p4.wait(timeout=3)
@@ -170,17 +186,17 @@ open({kids_file5!r}, "w").write(f"{{c1.pid}} {{c2.pid}}")
 time.sleep(30)
 """)
     c5_pids = [int(x) for x in wait_file(kids_file5).split()]
+    extra_pids.extend(c5_pids)
     r5 = run_garrote("--tree", "--timeout", "400ms", str(p5.pid))
     assert r5.returncode == 0, f"tree rc={r5.returncode} stderr={r5.stderr}"
     p5.wait(timeout=3)
-    # Give kernel a brief moment to clean up exited children
     deadline = time.monotonic() + 2.0
     while time.monotonic() < deadline and (is_alive(c5_pids[0]) or is_alive(c5_pids[1])):
         time.sleep(0.05)
     assert not is_alive(c5_pids[0]) and not is_alive(c5_pids[1]), f"tree children survived: {c5_pids}"
     print("  PASS: forking parent with --tree kills entire subtree")
 
-    # 6. Ephemeral TCP port holder + list --ports --json + kill + re-bind verification
+    # 6. Ephemeral TCP LISTEN holder + list --ports --json + kill + re-bind verification
     port_file = os.path.join(tmpdir, "port.txt")
     p6 = spawn_py(f"""
 import socket, time
@@ -205,7 +221,8 @@ time.sleep(30)
     rk = run_garrote(f":{port}", "--json")
     assert rk.returncode == 0, f"kill port rc={rk.returncode} stdout={rk.stdout} stderr={rk.stderr}"
     dk = json.loads(rk.stdout)
-    assert dk["status"] == "ok" and dk["results"][0]["pid"] == p6.pid, dk
+    assert dk["status"] == "ok", dk
+    assert len(dk["results"]) == 1 and dk["results"][0]["pid"] == p6.pid, dk
     p6.wait(timeout=3)
 
     # Verify port is immediately re-bindable
@@ -228,7 +245,6 @@ time.sleep(30)
     dg3 = json.loads(rg3.stdout)
     assert dg3["version"] == 1 and dg3["command"] == "error" and dg3["status"] == "invalid_args", dg3
 
-    # Target our own Python PID (ancestor of garrote!)
     my_pid = os.getpid()
     rg4 = run_garrote("--json", f"pid:{my_pid}")
     assert rg4.returncode == 3, f"ancestor guardrail rc={rg4.returncode} stdout={rg4.stdout}"
@@ -281,6 +297,105 @@ time.sleep(30)
     p9.kill(); p9.wait(timeout=3)
     print("  PASS: live Ctrl-C interrupts bleed promptly with exit code 130 and JSON report")
 
+    # 10. Empty argv[0] MUST NOT leak envp (canary secret) + >65536-byte cmdline not truncated
+    sleep_bin = shutil.which("sleep") or "/bin/sleep"
+    canary_env = dict(os.environ)
+    canary_env["GARROTE_SECRET_CANARY"] = "leak_check"
+    p10 = subprocess.Popen(
+        ["", "5"],
+        executable=sleep_bin,
+        env=canary_env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    children.append(p10)
+    time.sleep(0.08)
+    r10 = run_garrote("list", "--json", f"pid:{p10.pid}")
+    assert r10.returncode == 0, f"empty argv0 rc={r10.returncode} out={r10.stdout} err={r10.stderr}"
+    assert "GARROTE_SECRET_CANARY" not in r10.stdout, f"ENVP LEAKED: {r10.stdout}"
+    assert "leak_check" not in r10.stdout, f"ENVP VALUE LEAKED: {r10.stdout}"
+    d10 = json.loads(r10.stdout)
+    assert len(d10["processes"]) == 1 and d10["processes"][0]["pid"] == p10.pid, d10
+    assert "5" in d10["processes"][0]["cmdline"], d10
+    p10.kill(); p10.wait(timeout=3)
+
+    big_sentinel = "GARROTE_BIGARG_TAIL_SENTINEL"
+    big_arg = ("x" * 70000) + big_sentinel
+    ready10b = os.path.join(tmpdir, "bigarg.ready")
+    p10b = spawn_py(f'import time; open({ready10b!r}, "w").write("ok"); time.sleep(30)', [big_arg])
+    wait_file(ready10b)
+    r10b = run_garrote("list", "--json", f"pid:{p10b.pid}")
+    assert r10b.returncode == 0, f"bigarg rc={r10b.returncode} stderr={r10b.stderr}"
+    d10b = json.loads(r10b.stdout)
+    assert len(d10b["processes"]) == 1, d10b
+    assert big_sentinel in d10b["processes"][0]["cmdline"], "cmdline >65536 bytes was truncated"
+    p10b.kill(); p10b.wait(timeout=3)
+    print("  PASS: empty argv[0] never leaks envp canary and >65536-byte cmdline stays intact")
+
+    # 11. Live unreaped zombie exits 3 with outcome == "zombie"
+    pz = subprocess.Popen([sys.executable, "-c", "pass"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    children.append(pz)
+    assert wait_zombie_state(pz.pid), f"child {pz.pid} did not enter zombie state"
+    rz = run_garrote("--json", f"pid:{pz.pid}")
+    assert rz.returncode == 3, f"zombie rc={rz.returncode} out={rz.stdout} err={rz.stderr}"
+    dz = json.loads(rz.stdout)
+    assert dz["status"] == "partial_error", dz
+    assert len(dz["results"]) == 1 and dz["results"][0]["outcome"] == "zombie", dz
+    assert f"ppid={os.getpid()}" in (dz["results"][0]["error"] or ""), dz
+    pz.wait(timeout=3)
+    print("  PASS: live unreaped zombie returns exit code 3 with outcome 'zombie'")
+
+    # 12. Live PTY Ctrl-C during TTY confirmation prompt exits 130 promptly without Enter
+    pty_token = f"garrote_e2e_pty_{os.getpid()}"
+    pp1 = spawn_py("import time; time.sleep(30)", [pty_token, "1"])
+    pp2 = spawn_py("import time; time.sleep(30)", [pty_token, "2"])
+    time.sleep(0.1)
+    master_fd, slave_fd = pty.openpty()
+    try:
+        def setup_ctty():
+            os.setsid()
+            fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
+
+        gp_pty = subprocess.Popen(
+            [garrote, "--full", pty_token],
+            stdin=slave_fd,
+            stdout=slave_fd,
+            stderr=slave_fd,
+            preexec_fn=setup_ctty,
+            close_fds=True,
+        )
+        os.close(slave_fd)
+        slave_fd = -1
+
+        buf = b""
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and b"Kill [a]ll" not in buf:
+            rlist, _, _ = select.select([master_fd], [], [], 0.1)
+            if rlist:
+                try:
+                    chunk = os.read(master_fd, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                buf += chunk
+        assert b"Kill [a]ll" in buf, f"prompt did not appear on PTY: {buf!r}"
+
+        t0 = time.monotonic()
+        os.write(master_fd, b"\x03")
+        rc_pty = gp_pty.wait(timeout=3.0)
+        elapsed_pty = time.monotonic() - t0
+        assert rc_pty == 130, f"PTY Ctrl-C rc={rc_pty} output={buf!r}"
+        assert elapsed_pty < 1.5, f"PTY Ctrl-C took too long: {elapsed_pty:.2f}s"
+        assert pp1.poll() is None and pp2.poll() is None, "prompted processes must not be signaled after Ctrl-C"
+    finally:
+        if slave_fd >= 0:
+            os.close(slave_fd)
+        os.close(master_fd)
+        pp1.kill(); pp1.wait(timeout=3)
+        pp2.kill(); pp2.wait(timeout=3)
+    print("  PASS: live PTY Ctrl-C interrupts confirmation prompt promptly without Enter (exit 130)")
+
 finally:
     for p in children:
         if p.poll() is None:
@@ -289,6 +404,16 @@ finally:
                 p.wait(timeout=2)
             except Exception:
                 pass
+        else:
+            try:
+                p.wait(timeout=1)
+            except Exception:
+                pass
+    for pid in extra_pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except Exception:
+            pass
 
 print("ALL LIVE E2E TESTS PASSED!")
 PY

@@ -128,9 +128,38 @@ test "cli timeout parsing and bounds" {
     let c3 = parse_args(["--timeout", "100ms", ":3000"])?
     assert c3 is .Kill(KillOpts { policy: KillPolicy.Bleed(100u64), .. })
 
+    let c4 = parse_args(["--timeout", "86400000ms", ":3000"])?
+    assert c4 is .Kill(KillOpts { policy: KillPolicy.Bleed(86400000u64), .. })
+
+    let c5 = parse_args(["--timeout", "86400s", ":3000"])?
+    assert c5 is .Kill(KillOpts { policy: KillPolicy.Bleed(86400000u64), .. })
+
+    let c6 = parse_args(["--timeout", "86400.000s", ":3000"])?
+    assert c6 is .Kill(KillOpts { policy: KillPolicy.Bleed(86400000u64), .. })
+
+    let c7 = parse_args(["--timeout", "1.5m", ":3000"])?
+    assert c7 is .Kill(KillOpts { policy: KillPolicy.Bleed(90000u64), .. })
+
+    let c8 = parse_args(["--timeout", "1440m", ":3000"])?
+    assert c8 is .Kill(KillOpts { policy: KillPolicy.Bleed(86400000u64), .. })
+
+    let c9 = parse_args(["--timeout", "0.5h", ":3000"])?
+    assert c9 is .Kill(KillOpts { policy: KillPolicy.Bleed(1800000u64), .. })
+
+    let c10 = parse_args(["--timeout", "24h", ":3000"])?
+    assert c10 is .Kill(KillOpts { policy: KillPolicy.Bleed(86400000u64), .. })
+
     assert expect_err(["--timeout", "99ms", ":3000"]).message != "UNEXPECTED_OK"
     assert expect_err(["--timeout", "0s", ":3000"]).message != "UNEXPECTED_OK"
+    assert expect_err(["--timeout", "0m", ":3000"]).message != "UNEXPECTED_OK"
+    assert expect_err(["--timeout", "0h", ":3000"]).message != "UNEXPECTED_OK"
     assert expect_err(["--timeout", "4", ":3000"]).message != "UNEXPECTED_OK"
+    assert expect_err(["--timeout", "86400001ms", ":3000"]).message != "UNEXPECTED_OK"
+    assert expect_err(["--timeout", "6148914691236517206ms", ":3000"]).message != "UNEXPECTED_OK"
+    assert expect_err(["--timeout", "86400.001s", ":3000"]).message != "UNEXPECTED_OK"
+    assert expect_err(["--timeout", "86400.0001s", ":3000"]).message != "UNEXPECTED_OK"
+    assert expect_err(["--timeout", "1441m", ":3000"]).message != "UNEXPECTED_OK"
+    assert expect_err(["--timeout", "25h", ":3000"]).message != "UNEXPECTED_OK"
 }
 
 test "cli conflicts, unsupported v0.1 flags, invalid pid/port/regex, json error flag" {
