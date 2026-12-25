@@ -1,0 +1,9 @@
+.blood/
+garrote
+site/node_modules/
+site/.output/
+site/.wrangler/
+site/dist/
+site/.tanstack/
+.DS_Store
+.audit/
