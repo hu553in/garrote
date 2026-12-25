@@ -1,0 +1,50 @@
+{
+  "measured": false,
+  "status": "pending",
+  "note": "Benchmarks pending v0.1 release run — run bench/run.sh on the release binary with hyperfine (--warmup 5 --runs 50).",
+  "machine": null,
+  "blood_version": "0.0.22",
+  "garrote_version": "0.1.0",
+  "categories": [
+    {
+      "id": "port-discovery",
+      "label": "port discovery",
+      "headline": "Socket lookup via direct libproc and /proc without spawning lsof or ps.",
+      "unit": "ms",
+      "lower_is_better": true,
+      "garrote_command": "garrote list :3000",
+      "rival_label": "lsof -i :3000",
+      "rows": []
+    },
+    {
+      "id": "port-kill",
+      "label": "port kill",
+      "headline": "Fire-and-forget termination (-s TERM) matched apples-to-apples against port killers.",
+      "unit": "ms",
+      "lower_is_better": true,
+      "garrote_command": "garrote -s TERM :3000",
+      "rival_label": "lsof | xargs kill, killport, fkill",
+      "rows": []
+    },
+    {
+      "id": "cold-start",
+      "label": "cold start",
+      "headline": "Native Blood binary startup vs Rust and Node.js CLIs.",
+      "unit": "ms",
+      "lower_is_better": true,
+      "garrote_command": "garrote --version",
+      "rival_label": "killport, fkill",
+      "rows": []
+    },
+    {
+      "id": "binary-size",
+      "label": "binary size",
+      "headline": "Release binary footprint without debug symbols or runtime dependencies.",
+      "unit": "KB",
+      "lower_is_better": true,
+      "garrote_command": "BLOOD_CPU=generic blood build garrote.main --release",
+      "rival_label": "killport, fkill + node",
+      "rows": []
+    }
+  ]
+}
