@@ -1,0 +1,205 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }}-${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            os: macos
+            arch: arm64
+          - runner: ubuntu-24.04
+            os: linux
+            arch: x64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version tag
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "version=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Ensure Clang on Linux
+        if: matrix.os == 'linux'
+        shell: bash
+        run: |
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y clang
+          fi
+          clang --version
+
+      - name: Install Blood v0.0.22
+        shell: bash
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" toolchain install 0.0.22
+          "$HOME/.blood/bin/blood" toolchain default 0.0.22
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Check and test
+        shell: bash
+        run: |
+          blood check
+          blood test
+
+      - name: Build release binary (BLOOD_CPU=generic, unstripped)
+        shell: bash
+        env:
+          BLOOD_CPU: generic
+        run: |
+          blood build garrote.main --release -o garrote
+          chmod +x garrote
+          ./garrote --version
+          if [ "${{ matrix.os }}" = "macos" ]; then
+            codesign -v ./garrote
+          fi
+
+      - name: Run live E2E tests
+        shell: bash
+        run: |
+          ./tests/e2e.sh ./garrote
+
+      - name: Package tarball
+        shell: bash
+        run: |
+          ARCHIVE="garrote-${{ steps.meta.outputs.version }}-${{ matrix.os }}-${{ matrix.arch }}.tar.gz"
+          tar -czf "$ARCHIVE" garrote LICENSE
+          ls -lh "$ARCHIVE"
+
+      - name: Upload archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: garrote-${{ matrix.os }}-${{ matrix.arch }}
+          path: garrote-*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release & Homebrew Tap
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version tag
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ inputs.tag }}"
+          else
+            VERSION="${GITHUB_REF_NAME}"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "plain_version=${VERSION#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Download release archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: garrote-*
+          merge-multiple: true
+          path: dist
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd dist
+          sha256sum garrote-*.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            gh release upload "$VERSION" dist/garrote-*.tar.gz dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$VERSION" dist/garrote-*.tar.gz dist/SHA256SUMS.txt \
+              --title "garrote $VERSION" \
+              --generate-notes
+          fi
+
+      - name: Update hu553in/homebrew-tap formula
+        shell: bash
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
+            echo "HOMEBREW_TAP_TOKEN not set; skipping Homebrew tap update"
+            exit 0
+          fi
+          VERSION="${{ steps.meta.outputs.version }}"
+          PLAIN_VERSION="${{ steps.meta.outputs.plain_version }}"
+          MAC_TAR="garrote-${VERSION}-macos-arm64.tar.gz"
+          LIN_TAR="garrote-${VERSION}-linux-x64.tar.gz"
+          MAC_SHA="$(awk -v f="$MAC_TAR" '$2 == f { print $1 }' dist/SHA256SUMS.txt)"
+          LIN_SHA="$(awk -v f="$LIN_TAR" '$2 == f { print $1 }' dist/SHA256SUMS.txt)"
+          test -n "$MAC_SHA" && test -n "$LIN_SHA"
+
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/hu553in/homebrew-tap.git" tap
+          mkdir -p tap/Formula
+          cat > tap/Formula/garrote.rb <<EOF
+          class Garrote < Formula
+            desc "Native process and port killer written in Blood"
+            homepage "https://garrote.hu553in.dev"
+            version "${PLAIN_VERSION}"
+            license "MIT"
+
+            on_macos do
+              on_arm do
+                url "https://github.com/hu553in/garrote/releases/download/${VERSION}/${MAC_TAR}"
+                sha256 "${MAC_SHA}"
+              end
+            end
+
+            on_linux do
+              on_intel do
+                url "https://github.com/hu553in/garrote/releases/download/${VERSION}/${LIN_TAR}"
+                sha256 "${LIN_SHA}"
+              end
+            end
+
+            def install
+              bin.install "garrote"
+            end
+
+            test do
+              assert_match version.to_s, shell_output("#{bin}/garrote --version")
+            end
+          end
+          EOF
+
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/garrote.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "garrote ${VERSION}"
+            git push origin HEAD
+          fi
