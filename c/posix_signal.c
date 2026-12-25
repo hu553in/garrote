@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
 #include <stddef.h>
@@ -68,9 +69,23 @@ int32_t garrote_read_tty_line(uint8_t *buf, size_t cap, int32_t *out_len) {
     if (!buf || cap == 0) {
         return -1;
     }
+
+    int orig_flags = fcntl(STDIN_FILENO, F_GETFL, 0);
+    if (orig_flags < 0) {
+        return -1;
+    }
+    int changed_flags = 0;
+    if ((orig_flags & O_NONBLOCK) == 0) {
+        if (fcntl(STDIN_FILENO, F_SETFL, orig_flags | O_NONBLOCK) != 0) {
+            return -1;
+        }
+        changed_flags = 1;
+    }
+
     size_t max_store = cap > (size_t)INT32_MAX ? (size_t)INT32_MAX : cap;
     size_t len = 0;
     int got_any = 0;
+    int32_t result = 1;
 
     sigset_t block_set;
     sigset_t old_set;
@@ -80,11 +95,13 @@ int32_t garrote_read_tty_line(uint8_t *buf, size_t cap, int32_t *out_len) {
 
     for (;;) {
         if (sigprocmask(SIG_BLOCK, &block_set, &old_set) != 0) {
-            return -1;
+            result = -1;
+            goto cleanup;
         }
         if (g_garrote_interrupted != 0) {
             sigprocmask(SIG_SETMASK, &old_set, NULL);
-            return -2;
+            result = -2;
+            goto cleanup;
         }
         wait_set = old_set;
         sigdelset(&wait_set, SIGINT);
@@ -96,13 +113,15 @@ int32_t garrote_read_tty_line(uint8_t *buf, size_t cap, int32_t *out_len) {
         sigprocmask(SIG_SETMASK, &old_set, NULL);
 
         if (g_garrote_interrupted != 0) {
-            return -2;
+            result = -2;
+            goto cleanup;
         }
         if (ready < 0) {
             if (saved_errno == EINTR) {
                 continue;
             }
-            return -1;
+            result = -1;
+            goto cleanup;
         }
         if (ready == 0 || !FD_ISSET(STDIN_FILENO, &rfds)) {
             continue;
@@ -111,17 +130,20 @@ int32_t garrote_read_tty_line(uint8_t *buf, size_t cap, int32_t *out_len) {
         uint8_t ch = 0;
         ssize_t n = read(STDIN_FILENO, &ch, 1);
         if (n < 0) {
-            if (errno == EINTR) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
                 if (g_garrote_interrupted != 0) {
-                    return -2;
+                    result = -2;
+                    goto cleanup;
                 }
                 continue;
             }
-            return -1;
+            result = -1;
+            goto cleanup;
         }
         if (n == 0) {
             if (!got_any) {
-                return 0;
+                result = 0;
+                goto cleanup;
             }
             break;
         }
@@ -136,5 +158,10 @@ int32_t garrote_read_tty_line(uint8_t *buf, size_t cap, int32_t *out_len) {
     if (out_len) {
         *out_len = (int32_t)len;
     }
-    return 1;
+
+cleanup:
+    if (changed_flags) {
+        (void)fcntl(STDIN_FILENO, F_SETFL, orig_flags);
+    }
+    return result;
 }

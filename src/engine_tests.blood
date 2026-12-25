@@ -921,16 +921,19 @@ test "engine: human output sanitizes control chars and preserves raw cmdline in 
     }
 }
 
-test "engine: tree rescan revalidates tracked children that execve into protected daemon" {
+test "engine: tree rescan excludes newly protected daemon AND pre-existing descendants at both boundaries" {
     let daemon_name = protected_daemon_name_for_host()
+
+    // Case A: supervisor -> helper -> pre-existing worker; helper execve's into protected daemon during T1 (before SIGTERM)
     provide { Platform.Fake, std.sys.Stdio.Capture } {
         let st = fake_state_empty()
         st.procs.push(mk_proc(3100, 1, "sup", "supervisor"))
         st.procs.push(mk_proc(3101, 3100, "helper", "helper"))
+        st.procs.push(mk_proc(3102, 3101, "worker", "pre-existing worker"))
         st.rules.push(.IgnoreSignal { pid: 3100, sig: std.sys.Signal.number(.Int) })
         st.rules.push(.IgnoreSignal { pid: 3100, sig: std.sys.Signal.number(.Term) })
         st.rules.push(.IgnoreSignal { pid: 3101, sig: std.sys.Signal.number(.Term) })
-        // Child keeps same PID + start_token across execve into protected daemon during T1 and spawns a sub-child
+        st.rules.push(.IgnoreSignal { pid: 3102, sig: std.sys.Signal.number(.Term) })
         st.exec_changes.push(FakeExecChange {
             at_ms: 150u64,
             pid: 3101,
@@ -940,7 +943,7 @@ test "engine: tree rescan revalidates tracked children that execve into protecte
         })
         st.delayed_spawns.push(FakeDelayedSpawn {
             at_ms: 200u64,
-            proc: mk_proc(3102, 3101, "daemon-child", "daemon-child"),
+            proc: mk_proc(3103, 3102, "worker-child", "worker-child"),
             spawned: false,
         })
         FakePlatformControl.set_state(move st)
@@ -950,14 +953,97 @@ test "engine: tree rescan revalidates tracked children that execve into protecte
         for s in sigs {
             assert s.pid != 3101
             assert s.pid != 3102
+            assert s.pid != 3103
         }
         let alive = FakePlatformControl.alive_pids()
         assert alive.contains(3101)
         assert alive.contains(3102)
+        assert alive.contains(3103)
         let rep = std.json.decode<KillReportJson>(std.sys.Stdio.Capture.stdout_text()?)?
         assert rep.skipped.len() == 1u64
         assert rep.skipped[0u64].pid == 3101
         assert rep.skipped[0u64].reason == "protected_daemon"
+    }
+
+    // Case B: helper execve's into protected daemon during T2 (after SIGTERM, before SIGKILL) -> neither helper nor worker gets SIGKILL
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = fake_state_empty()
+        st.procs.push(mk_proc(3110, 1, "sup", "supervisor"))
+        st.procs.push(mk_proc(3111, 3110, "helper", "helper"))
+        st.procs.push(mk_proc(3112, 3111, "worker", "pre-existing worker"))
+        st.rules.push(.IgnoreSignal { pid: 3110, sig: std.sys.Signal.number(.Int) })
+        st.rules.push(.IgnoreSignal { pid: 3110, sig: std.sys.Signal.number(.Term) })
+        st.rules.push(.IgnoreSignal { pid: 3111, sig: std.sys.Signal.number(.Term) })
+        st.rules.push(.IgnoreSignal { pid: 3112, sig: std.sys.Signal.number(.Term) })
+        st.exec_changes.push(FakeExecChange {
+            at_ms: 600u64,
+            pid: 3111,
+            new_name: daemon_name.clone(),
+            new_cmdline: "$daemon_name --nofork",
+            applied: false,
+        })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "--timeout", "1000ms", "pid:3110", "--json"]) == 3u8
+        let sigs = FakePlatformControl.sent_signals()
+        for s in sigs {
+            if s.sig == std.sys.SIGKILL {
+                assert s.pid != 3111
+                assert s.pid != 3112
+            }
+        }
+        let alive = FakePlatformControl.alive_pids()
+        assert alive.contains(3111)
+        assert alive.contains(3112)
+    }
+
+    // Case C: worker was ALSO independently authorized via direct target (pid:3122) -> helper is skipped, worker still terminated
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = fake_state_empty()
+        st.procs.push(mk_proc(3120, 1, "sup", "supervisor"))
+        st.procs.push(mk_proc(3121, 3120, "helper", "helper"))
+        st.procs.push(mk_proc(3122, 3121, "worker", "direct worker"))
+        st.rules.push(.IgnoreSignal { pid: 3120, sig: std.sys.Signal.number(.Int) })
+        st.rules.push(.IgnoreSignal { pid: 3120, sig: std.sys.Signal.number(.Term) })
+        st.rules.push(.IgnoreSignal { pid: 3121, sig: std.sys.Signal.number(.Term) })
+        st.exec_changes.push(FakeExecChange {
+            at_ms: 150u64,
+            pid: 3121,
+            new_name: daemon_name.clone(),
+            new_cmdline: "$daemon_name --nofork",
+            applied: false,
+        })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "--timeout", "1000ms", "pid:3120", "pid:3122", "--json"]) == 0u8
+        let alive = FakePlatformControl.alive_pids()
+        assert alive.contains(3121)
+        assert !alive.contains(3120)
+        assert !alive.contains(3122)
+    }
+}
+
+test "engine: non-tree mixed-SigIgn parent and child keep independent escalation deadlines" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = fake_state_empty()
+        let parent = mk_proc(3400, 1, "parent", "parent")
+        let child = mk_proc(3401, 3400, "child", "child")
+        child.sig_ign_mask = 2u64
+        st.procs.push(parent)
+        st.procs.push(child)
+        st.rules.push(.IgnoreSignal { pid: 3400, sig: std.sys.Signal.number(.Int) })
+        st.rules.push(.IgnoreSignal { pid: 3400, sig: std.sys.Signal.number(.Term) })
+        st.rules.push(.IgnoreSignal { pid: 3401, sig: std.sys.Signal.number(.Term) })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--timeout", "4000ms", "pid:3400", "pid:3401", "--json"]) == 0u8
+        let sigs = FakePlatformControl.sent_signals()
+        assert sigs.len() == 5u64
+        assert sigs[0u64] == RecordedSignal { pid: 3400, sig: std.sys.Signal.number(.Int), at_ms: 0u64 }
+        assert sigs[1u64] == RecordedSignal { pid: 3401, sig: std.sys.Signal.number(.Term), at_ms: 0u64 }
+        assert sigs[2u64] == RecordedSignal { pid: 3400, sig: std.sys.Signal.number(.Term), at_ms: 1500u64 }
+        assert sigs[3u64] == RecordedSignal { pid: 3401, sig: std.sys.SIGKILL, at_ms: 2500u64 }
+        assert sigs[4u64] == RecordedSignal { pid: 3400, sig: std.sys.SIGKILL, at_ms: 4000u64 }
     }
 }
 

@@ -152,15 +152,17 @@ function parseMediaRange(rawRange: string): MediaRange | null {
       continue
     }
 
-    if (seenQ) {
-      continue
-    }
-
     if (key === 'charset') {
       if (parsedVal.value.toLowerCase() !== 'utf-8') {
         return null
       }
-      charsetMatched = true
+      if (!seenQ) {
+        charsetMatched = true
+      }
+      continue
+    }
+
+    if (seenQ) {
       continue
     }
 

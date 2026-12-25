@@ -155,6 +155,7 @@ pub struct TreeNode {
     pub proc: ProcessInfo
     pub ports: Vec<str>
     pub is_root: bool
+    pub is_direct_target: bool
     pub depth: u32
     pub explicit_pid: bool
 }

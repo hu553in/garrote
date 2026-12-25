@@ -235,11 +235,11 @@ export function normalizeBenchmarks(input: unknown): BenchmarkData {
       id: 'port-kill',
       label: 'port kill',
       headline:
-        'Fire-and-forget TCP port kill dispatch latency (-s TERM) against lsof | xargs kill on an ephemeral server (exit and port re-bind verified per sample via --conclude).',
+        'Fire-and-forget TCP port kill dispatch latency (-s TERM) against guarded lsof + shell kill on an exclusively reserved server (exit and port re-bind verified per sample via --conclude).',
       unit: 'ms',
       lowerIsBetter: true,
       garroteCommand: 'garrote -s TERM :<port>',
-      rivalLabel: 'lsof -nP -ti TCP:<port> -sTCP:LISTEN | xargs kill',
+      rivalLabel: 'lsof -nP -ti TCP:<port> -sTCP:LISTEN -> kill (verified)',
       rows: buildTimedRows(b.port_kill, 'garrote -s TERM :<port>'),
     },
     {

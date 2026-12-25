@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-25T11:22:54Z",
+  "generated_at": "2026-12-25T11:33:45Z",
   "environment": {
     "os": "macOS 27.3.1",
     "arch": "arm64",
@@ -16,32 +16,32 @@
     "port_discovery": [
       {
         "name": "garrote list :<port>",
-        "command": "./garrote list :59645",
-        "mean_ms": 18.208,
-        "median_ms": 18.475,
-        "min_ms": 13.654,
-        "max_ms": 23.237,
-        "stddev_ms": 2.321,
+        "command": "./garrote list :61857",
+        "mean_ms": 19.906,
+        "median_ms": 20.009,
+        "min_ms": 17.605,
+        "max_ms": 23.026,
+        "stddev_ms": 1.132,
         "runs": 50
       },
       {
         "name": "lsof -nP -i TCP:<port> -sTCP:LISTEN",
-        "command": "lsof -nP -i TCP:59645 -sTCP:LISTEN",
-        "mean_ms": 55.489,
-        "median_ms": 55.221,
-        "min_ms": 53.801,
-        "max_ms": 60.67,
-        "stddev_ms": 1.398,
+        "command": "lsof -nP -i TCP:61857 -sTCP:LISTEN",
+        "mean_ms": 56.509,
+        "median_ms": 55.606,
+        "min_ms": 53.793,
+        "max_ms": 74.759,
+        "stddev_ms": 3.259,
         "runs": 50
       },
       {
         "name": "lsof -i TCP:<port> -sTCP:LISTEN",
-        "command": "lsof -i TCP:59645 -sTCP:LISTEN",
-        "mean_ms": 61.098,
-        "median_ms": 60.884,
-        "min_ms": 58.814,
-        "max_ms": 65.605,
-        "stddev_ms": 1.48,
+        "command": "lsof -i TCP:61857 -sTCP:LISTEN",
+        "mean_ms": 61.312,
+        "median_ms": 60.834,
+        "min_ms": 58.377,
+        "max_ms": 66.8,
+        "stddev_ms": 1.696,
         "runs": 50
       }
     ],
@@ -49,31 +49,31 @@
       {
         "name": "garrote -s TERM :<port>",
         "command": "\"$GARROTE_BENCH_BIN\" -s TERM \":$GARROTE_BENCH_KILL_PORT\"",
-        "mean_ms": 22.203,
-        "median_ms": 22.448,
-        "min_ms": 10.535,
-        "max_ms": 33.858,
-        "stddev_ms": 5.599,
+        "mean_ms": 21.862,
+        "median_ms": 22.152,
+        "min_ms": 10.228,
+        "max_ms": 32.39,
+        "stddev_ms": 5.844,
         "runs": 50
       },
       {
-        "name": "lsof -nP -ti TCP:<port> -sTCP:LISTEN | xargs kill",
+        "name": "lsof -nP -ti TCP:<port> -sTCP:LISTEN -> kill (verified)",
         "command": "read -r want < \"$GARROTE_BENCH_PIDFILE\" && got=\"$(lsof -nP -ti \"TCP:$GARROTE_BENCH_KILL_PORT\" -sTCP:LISTEN)\" && [ \"$got\" = \"$want\" ] && kill \"$got\"",
-        "mean_ms": 60.956,
-        "median_ms": 61.018,
-        "min_ms": 49.283,
-        "max_ms": 77.673,
-        "stddev_ms": 5.323,
+        "mean_ms": 59.763,
+        "median_ms": 59.875,
+        "min_ms": 46.91,
+        "max_ms": 68.225,
+        "stddev_ms": 3.863,
         "runs": 50
       },
       {
-        "name": "lsof -ti TCP:<port> -sTCP:LISTEN | xargs kill",
+        "name": "lsof -ti TCP:<port> -sTCP:LISTEN -> kill (verified)",
         "command": "read -r want < \"$GARROTE_BENCH_PIDFILE\" && got=\"$(lsof -ti \"TCP:$GARROTE_BENCH_KILL_PORT\" -sTCP:LISTEN)\" && [ \"$got\" = \"$want\" ] && kill \"$got\"",
-        "mean_ms": 60.093,
-        "median_ms": 61.015,
-        "min_ms": 49.163,
-        "max_ms": 73.619,
-        "stddev_ms": 5.306,
+        "mean_ms": 59.008,
+        "median_ms": 58.647,
+        "min_ms": 49.449,
+        "max_ms": 75.355,
+        "stddev_ms": 4.639,
         "runs": 50
       }
     ],
@@ -81,18 +81,18 @@
       {
         "name": "garrote --version",
         "command": "./garrote --version",
-        "mean_ms": 6.297,
-        "median_ms": 6.258,
-        "min_ms": 4.351,
-        "max_ms": 8.689,
-        "stddev_ms": 0.814,
+        "mean_ms": 6.916,
+        "median_ms": 7.011,
+        "min_ms": 4.189,
+        "max_ms": 9.048,
+        "stddev_ms": 0.899,
         "runs": 50
       }
     ],
     "binary_size": [
       {
         "name": "garrote (--release, BLOOD_CPU=generic)",
-        "bytes": 1064724,
+        "bytes": 1064740,
         "mb": 1.015
       }
     ]

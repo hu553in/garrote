@@ -61,7 +61,7 @@ WARMUP="${GARROTE_BENCH_WARMUP:-5}"
 RUNS="${GARROTE_BENCH_RUNS:-50}"
 OUT_JSON="${GARROTE_BENCH_OUT:-$ROOT_DIR/bench/results.json}"
 
-# Find two free ephemeral ports unoccupied on both IPv4 and IPv6
+# Find two free ephemeral ports unoccupied on all IPv4/IPv6 addresses and protocols (TCP + UDP)
 PORTS_OUT="$(python3 -c '
 import socket, subprocess
 
@@ -69,7 +69,7 @@ def find_free_port(exclude=()):
     for _ in range(64):
         s4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
-            s4.bind(("127.0.0.1", 0))
+            s4.bind(("0.0.0.0", 0))
             p = s4.getsockname()[1]
         finally:
             s4.close()
@@ -78,19 +78,19 @@ def find_free_port(exclude=()):
         try:
             s6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
             s6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-            s6.bind(("::1", p))
+            s6.bind(("::", p))
             s6.close()
         except OSError:
             continue
         out = subprocess.run(
-            ["lsof", "-nP", "-ti", f"TCP:{p}", "-sTCP:LISTEN"],
+            ["lsof", "-nP", "-ti", f":{p}"],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
         ).stdout.strip()
         if not out:
             return p
-    raise RuntimeError("failed to find exclusively free ephemeral port")
+    raise RuntimeError("failed to find exclusively free dual-stack ephemeral port")
 
 p1 = find_free_port()
 p2 = find_free_port(exclude=(p1,))
@@ -171,30 +171,67 @@ if os.path.exists(ready_file):
 
 for _ in range(100):
     s4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
     try:
-        s4.bind(("127.0.0.1", port))
+        s4.bind(("0.0.0.0", port))
+        s6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        s6.bind(("::", port))
         s4.close()
+        s6.close()
         break
     except OSError:
         s4.close()
+        s6.close()
         time.sleep(0.01)
 
 code = """
-import socket, sys, time
+import re, socket, subprocess, sys, time
 port = int(sys.argv[1])
 ready = sys.argv[2]
-s4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-s4.bind(("127.0.0.1", port))
-s4.listen(5)
-s6 = None
-try:
-    s6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
-    s6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-    s6.bind(("::1", port))
-    s6.listen(5)
-except OSError:
-    if s6 is not None:
-        s6.close()
+socks = []
+v4_addrs = {"127.0.0.1"}
+v6_addrs = {"::1"}
+if sys.platform == "darwin":
+    out = subprocess.check_output(["ifconfig"], text=True)
+    for line in out.splitlines():
+        m4 = re.match(r"\\s+inet (\\d+\\.\\d+\\.\\d+\\.\\d+)\\b", line)
+        if m4:
+            v4_addrs.add(m4.group(1))
+        m6 = re.match(r"\\s+inet6 ([0-9a-fA-F:]+)(?:%[^\\s]+)?\\b", line)
+        if m6 and not m6.group(1).lower().startswith("fe80:"):
+            v6_addrs.add(m6.group(1))
+
+# Require full dual-stack reservation (wildcards + on macOS every local unicast IP, no SO_REUSEPORT)
+s4w = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+if sys.platform == "darwin":
+    s4w.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s4w.bind(("0.0.0.0", port))
+s4w.listen(5)
+socks.append(s4w)
+
+s6w = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+s6w.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+if sys.platform == "darwin":
+    s6w.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s6w.bind(("::", port))
+s6w.listen(5)
+socks.append(s6w)
+
+if sys.platform == "darwin":
+    for ip in sorted(v4_addrs):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind((ip, port))
+        s.listen(5)
+        socks.append(s)
+    for ip in sorted(v6_addrs):
+        s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind((ip, port))
+        s.listen(5)
+        socks.append(s)
+
 open(ready, "w").write("ok")
 time.sleep(60)
 """
@@ -210,6 +247,8 @@ open(pid_file, "w").write(f"{p.pid}\n")
 
 ready_ok = False
 for _ in range(200):
+    if p.poll() is not None:
+        break
     if os.path.exists(ready_file) and os.path.getsize(ready_file) > 0:
         ready_ok = True
         break
@@ -217,12 +256,12 @@ for _ in range(200):
 if not ready_ok:
     if is_our_fixture(p.pid, token):
         os.kill(p.pid, signal.SIGKILL)
-    sys.stderr.write(f"error: fixture failed to bind port :{port}\n")
+    sys.stderr.write(f"error: fixture failed mandatory dual-stack reservation on port :{port}\n")
     sys.exit(1)
 
-# Refuse the sample if ANY unrelated listener shares :port across any address family
+# Refuse the sample if ANY unrelated TCP or UDP socket shares :port across any address family
 lsof_out = subprocess.run(
-    ["lsof", "-nP", "-ti", f"TCP:{port}", "-sTCP:LISTEN"],
+    ["lsof", "-nP", "-ti", f":{port}"],
     stdout=subprocess.PIPE,
     stderr=subprocess.DEVNULL,
     text=True,
@@ -254,7 +293,7 @@ if lsof_pids != [p.pid] or not g_ok or g_pids != [p.pid] or g_hidden:
             pass
     sys.stderr.write(
         f"error: refusing sample on :{port}; expected sole fixture [{p.pid}], "
-        f"lsof={lsof_pids}, garrote={g_pids}, hidden={g_hidden}\n"
+        f"lsof_all={lsof_pids}, garrote={g_pids}, hidden={g_hidden}\n"
     )
     sys.exit(1)
 PY
@@ -303,14 +342,19 @@ if not exited:
 rebound = False
 deadline = time.monotonic() + 1.0
 while time.monotonic() < deadline:
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
     try:
-        s.bind(("127.0.0.1", port))
-        s.close()
+        s4.bind(("0.0.0.0", port))
+        s6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        s6.bind(("::", port))
+        s4.close()
+        s6.close()
         rebound = True
         break
     except OSError:
-        s.close()
+        s4.close()
+        s6.close()
         time.sleep(0.005)
 
 for path in (pid_file, ready_file):
@@ -374,17 +418,9 @@ KILL_ARGS=(
   --cleanup "$CLEAN_CMD"
   --export-json "$TMPDIR_BENCH/kill.json"
   -n "garrote -s TERM :<port>" '"$GARROTE_BENCH_BIN" -s TERM ":$GARROTE_BENCH_KILL_PORT"'
-  -n "lsof -nP -ti TCP:<port> -sTCP:LISTEN | xargs kill" 'read -r want < "$GARROTE_BENCH_PIDFILE" && got="$(lsof -nP -ti "TCP:$GARROTE_BENCH_KILL_PORT" -sTCP:LISTEN)" && [ "$got" = "$want" ] && kill "$got"'
-  -n "lsof -ti TCP:<port> -sTCP:LISTEN | xargs kill" 'read -r want < "$GARROTE_BENCH_PIDFILE" && got="$(lsof -ti "TCP:$GARROTE_BENCH_KILL_PORT" -sTCP:LISTEN)" && [ "$got" = "$want" ] && kill "$got"'
+  -n "lsof -nP -ti TCP:<port> -sTCP:LISTEN -> kill (verified)" 'read -r want < "$GARROTE_BENCH_PIDFILE" && got="$(lsof -nP -ti "TCP:$GARROTE_BENCH_KILL_PORT" -sTCP:LISTEN)" && [ "$got" = "$want" ] && kill "$got"'
+  -n "lsof -ti TCP:<port> -sTCP:LISTEN -> kill (verified)" 'read -r want < "$GARROTE_BENCH_PIDFILE" && got="$(lsof -ti "TCP:$GARROTE_BENCH_KILL_PORT" -sTCP:LISTEN)" && [ "$got" = "$want" ] && kill "$got"'
 )
-if command -v killport >/dev/null 2>&1; then
-  # shellcheck disable=SC2016
-  KILL_ARGS+=(-n "killport <port>" 'killport "$GARROTE_BENCH_KILL_PORT"')
-fi
-if command -v fkill >/dev/null 2>&1; then
-  # shellcheck disable=SC2016
-  KILL_ARGS+=(-n "fkill :<port>" 'fkill ":$GARROTE_BENCH_KILL_PORT"')
-fi
 
 echo "==> 2/4 PORT KILL (TCP LISTEN :$KILL_PORT; fire-and-forget dispatch, verified exited & re-bindable per run)"
 hyperfine "${KILL_ARGS[@]}"

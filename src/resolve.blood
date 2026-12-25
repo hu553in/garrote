@@ -451,6 +451,7 @@ pub fn build_initial_tree_plan(
                 proc: c.proc.clone(),
                 ports: c.ports.clone(),
                 is_root: true,
+                is_direct_target: true,
                 depth: 0u32,
                 explicit_pid: c.explicit_pid,
             })
@@ -479,6 +480,7 @@ pub fn build_initial_tree_plan(
                         proc: cc.proc.clone(),
                         ports: cc.ports.clone(),
                         is_root: false,
+                        is_direct_target: true,
                         depth: cur_depth + 1u32,
                         explicit_pid: cc.explicit_pid,
                     })
@@ -493,6 +495,7 @@ pub fn build_initial_tree_plan(
                                 proc: child.clone(),
                                 ports: pstrs,
                                 is_root: false,
+                                is_direct_target: false,
                                 depth: cur_depth + 1u32,
                                 explicit_pid: false,
                             })
@@ -517,6 +520,7 @@ pub fn build_initial_tree_plan(
                     proc: c.proc.clone(),
                     ports: c.ports.clone(),
                     is_root: true,
+                    is_direct_target: true,
                     depth: 0u32,
                     explicit_pid: c.explicit_pid,
                 })

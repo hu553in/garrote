@@ -156,6 +156,16 @@ const cases = [
     header: 'text/markdown;q=0.9;ext="a,b";flag, text/html;q=0.5',
     expected: 'markdown',
   },
+  {
+    name: 'post-weight incompatible charset=iso-8859-1 is still rejected',
+    header: 'text/markdown;q=1;charset=iso-8859-1, text/html;q=0.7',
+    expected: 'html',
+  },
+  {
+    name: 'post-weight compatible charset=utf-8 is accepted',
+    header: 'text/markdown;q=0.9;charset=utf-8, text/html;q=0.5',
+    expected: 'markdown',
+  },
 ]
 
 let passed = 0

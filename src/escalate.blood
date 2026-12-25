@@ -21,6 +21,7 @@ priv struct TrackedProc {
     proc: ProcessInfo
     ports: Vec<str>
     is_root: bool
+    is_direct_target: bool
     depth: u32
     explicit_pid: bool
     root_skips_int: bool
@@ -40,6 +41,7 @@ priv fn new_tracked(
     proc: ProcessInfo,
     ports: Vec<str>,
     is_root: bool,
+    is_direct_target: bool,
     depth: u32,
     explicit_pid: bool,
     root_skips_int: bool,
@@ -50,6 +52,7 @@ priv fn new_tracked(
         proc: proc.clone(),
         ports: ports.clone(),
         is_root: is_root,
+        is_direct_target: is_direct_target,
         depth: depth,
         explicit_pid: explicit_pid,
         root_skips_int: root_skips_int,
@@ -241,6 +244,48 @@ priv fn has_living_ancestor_pending_kill(idx: u64, tracked: Vec<TrackedProc>, pi
     false
 }
 
+priv fn ancestor_chain_became_protected(
+    pid: i32,
+    start_ppid: i32,
+    protected_pids: Set<i32>,
+    active_direct_pids: Set<i32>,
+    snap_by_pid: Map<i32, u64>,
+    snap_procs: Vec<ProcessInfo>,
+    tracked_ppid: Map<i32, i32>,
+    self_pid: i32,
+    ancestors: Set<i32>,
+    os: std.os.Os,
+) -> bool {
+    let seen: Set<i32> = Set.new()
+    let _ = seen.insert(pid)
+    let cur = start_ppid
+    let hops: u32 = 0u32
+    while hops < 1024u32 && cur > 1 {
+        if !seen.insert(cur) {
+            break
+        }
+        if protected_pids.contains(cur) {
+            return true
+        }
+        if active_direct_pids.contains(cur) {
+            return false
+        }
+        if snap_by_pid.lookup(cur) is .Some(pidx) {
+            let pproc = snap_procs[pidx]
+            if evaluate_guardrail(pproc, false, self_pid, ancestors, os) != GuardrailDecision.Allow {
+                return true
+            }
+            cur = pproc.ppid
+        } else if tracked_ppid.lookup(cur) is .Some(tppid) {
+            cur = tppid
+        } else {
+            break
+        }
+        hops = hops + 1u32
+    }
+    false
+}
+
 priv fn merge_rescan_descendants(
     mut tracked: Vec<TrackedProc>,
     self_pid: i32,
@@ -261,27 +306,52 @@ priv fn merge_rescan_descendants(
 
     let now = Platform.now_ms()
     let known_pids: Set<i32> = Set.new()
-    let seed_pids: Vec<i32> = []
-    let seed_depths: Vec<u32> = []
+    let protected_pids: Set<i32> = Set.new()
+    let active_direct_pids: Set<i32> = Set.new()
+    let tracked_ppid: Map<i32, i32> = Map.new()
 
+    // Pass 1: revalidate every active tracked process against current snapshot rows (fail closed if missing)
     for t in mut tracked {
         let _ = known_pids.insert(t.proc.pid)
+        tracked_ppid.insert(t.proc.pid, t.proc.ppid)
         if t.done {
+            if t.dropped_guardrail || t.outcome == "blocked_guardrail" {
+                let _ = protected_pids.insert(t.proc.pid)
+            }
             continue
         }
-        let .Some(pidx) = snap_by_pid.lookup(t.proc.pid) else { continue }
+        let pidx_opt = snap_by_pid.lookup(t.proc.pid)
+        let .Some(pidx) = pidx_opt else {
+            t.done = true
+            t.end_ms = now
+            if t.stages.len() == 0u64 {
+                t.outcome = "exited_before_signal"
+            } else {
+                t.outcome = "killed"
+            }
+            continue
+        }
         let cur_proc = snap.procs[pidx]
         if cur_proc.start_token != t.proc.start_token {
+            t.done = true
+            t.end_ms = now
+            if t.stages.len() == 0u64 {
+                t.outcome = "exited_before_signal"
+            } else {
+                t.outcome = "killed"
+            }
             continue
         }
+        tracked_ppid.insert(t.proc.pid, cur_proc.ppid)
         match evaluate_guardrail(cur_proc, t.explicit_pid, self_pid, ancestors, os) {
             .Allow => {
-                if t.stage == trigger_stage {
-                    seed_pids.push(t.proc.pid)
-                    seed_depths.push(t.depth)
+                t.proc = cur_proc.clone()
+                if t.is_direct_target {
+                    let _ = active_direct_pids.insert(t.proc.pid)
                 }
             },
             .Skip(reason) => {
+                let _ = protected_pids.insert(cur_proc.pid)
                 t.done = true
                 t.end_ms = now
                 t.proc = cur_proc.clone()
@@ -294,6 +364,7 @@ priv fn merge_rescan_descendants(
                 }
             },
             .BlockHard(msg) => {
+                let _ = protected_pids.insert(cur_proc.pid)
                 t.done = true
                 t.end_ms = now
                 t.proc = cur_proc.clone()
@@ -314,6 +385,45 @@ priv fn merge_rescan_descendants(
         }
     }
 
+    // Pass 2: exclude previously tracked non-direct descendants whose ancestor branch became protected
+    for t in mut tracked {
+        if t.done || t.is_direct_target {
+            continue
+        }
+        if ancestor_chain_became_protected(
+            t.proc.pid,
+            t.proc.ppid,
+            protected_pids,
+            active_direct_pids,
+            snap_by_pid,
+            snap.procs,
+            tracked_ppid,
+            self_pid,
+            ancestors,
+            os,
+        ) {
+            let _ = protected_pids.insert(t.proc.pid)
+            t.done = true
+            t.end_ms = now
+            if t.stages.len() == 0u64 {
+                t.dropped_guardrail = true
+            } else {
+                t.outcome = "blocked_guardrail"
+                t.error = .Some("pid ${t.proc.pid} (${t.proc.name}): ancestor branch became protected")
+            }
+        }
+    }
+
+    // Pass 3: collect traversal seeds strictly from remaining authorized active nodes
+    let seed_pids: Vec<i32> = []
+    let seed_depths: Vec<u32> = []
+    for t in tracked {
+        if !t.done && t.stage == trigger_stage {
+            seed_pids.push(t.proc.pid)
+            seed_depths.push(t.depth)
+        }
+    }
+
     if seed_pids.len() == 0u64 {
         return
     }
@@ -329,7 +439,7 @@ priv fn merge_rescan_descendants(
     )
     for pair in desc {
         if known_pids.insert(pair.0.pid) {
-            tracked.push(new_tracked(pair.0, [], false, pair.1, false, false, trigger_stage, start_ms))
+            tracked.push(new_tracked(pair.0, [], false, false, pair.1, false, false, trigger_stage, start_ms))
         }
     }
 }
@@ -388,14 +498,14 @@ pub fn execute_kill(
                 skips_by_pid.lookup(node.proc.ppid) ?? false
             }
             skips_by_pid.insert(node.proc.pid, skips_int)
-            tracked.push(new_tracked(node.proc, node.ports, node.is_root, node.depth, node.explicit_pid, skips_int, .WaitT1, start_ms))
+            tracked.push(new_tracked(node.proc, node.ports, node.is_root, node.is_direct_target, node.depth, node.explicit_pid, skips_int, .WaitT1, start_ms))
         }
     } else {
         let seen_pids: Set<i32> = Set.new()
         for c in candidates {
             if seen_pids.insert(c.proc.pid) {
                 let skips_int = (c.proc.sig_ign_mask & SIGINT_IGN_BIT) != 0u64
-                tracked.push(new_tracked(c.proc, c.ports, true, 0u32, c.explicit_pid, skips_int, .WaitT1, start_ms))
+                tracked.push(new_tracked(c.proc, c.ports, true, true, 0u32, c.explicit_pid, skips_int, .WaitT1, start_ms))
             }
         }
     }
@@ -587,7 +697,7 @@ pub fn execute_kill(
                             continue
                         }
                         if cur >= tracked[i].deadline_ms
-                            && !has_living_ancestor_pending_kill(i, tracked, pid_to_idx)
+                            && (!opts.tree || !has_living_ancestor_pending_kill(i, tracked, pid_to_idx))
                         {
                             tracked[i].stage = .NeedKill
                             any_due_kill = true

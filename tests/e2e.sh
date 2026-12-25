@@ -9,19 +9,15 @@ fi
 GARROTE="$(cd "$(dirname "$GARROTE")" && pwd)/$(basename "$GARROTE")"
 
 TMPDIR_E2E="$(mktemp -d "${TMPDIR:-/tmp}/garrote-e2e.XXXXXX")"
-PIDS_TO_CLEAN=()
 
 cleanup() {
-  for p in "${PIDS_TO_CLEAN[@]:-}"; do
-    kill -9 "$p" 2>/dev/null || true
-  done
   rm -rf "$TMPDIR_E2E"
 }
 trap cleanup EXIT
 
 echo "Running live E2E tests against $GARROTE"
 
-python3 - "$GARROTE" "$TMPDIR_E2E" <<'PY'
+env -u PYTHONOPTIMIZE python3 - "$GARROTE" "$TMPDIR_E2E" <<'PY'
 import fcntl
 import json
 import os
@@ -39,6 +35,10 @@ garrote = sys.argv[1]
 tmpdir = sys.argv[2]
 children = []
 extra_pids = {}
+
+def require(cond, msg):
+    if not cond:
+        raise RuntimeError(msg)
 
 def kill_if_token_matches(pid, token):
     try:
@@ -218,71 +218,112 @@ time.sleep(30)
         extra_pids.pop(cp, None)
     print("  PASS: forking parent with --tree kills entire subtree")
 
-    # 6. Ephemeral TCP LISTEN holder + list --ports --json + kill + re-bind verification
+    # 6. Ephemeral TCP LISTEN holder: mandatory dual-stack reservation, port discovery + dry-run plan + PID-restricted kill + re-bind
     port_file = os.path.join(tmpdir, "port.txt")
     p6 = spawn_py(f"""
-import socket, time
+import re, socket, subprocess, sys, time
 sockets = []
 port = None
+v4_addrs = {{"127.0.0.1"}}
+v6_addrs = {{"::1"}}
+if sys.platform == "darwin":
+    out = subprocess.check_output(["ifconfig"], text=True)
+    for line in out.splitlines():
+        m4 = re.match(r"\\s+inet (\\d+\\.\\d+\\.\\d+\\.\\d+)\\b", line)
+        if m4:
+            v4_addrs.add(m4.group(1))
+        m6 = re.match(r"\\s+inet6 ([0-9a-fA-F:]+)(?:%[^\\s]+)?\\b", line)
+        if m6 and not m6.group(1).lower().startswith("fe80:"):
+            v6_addrs.add(m6.group(1))
+
 for _ in range(32):
-    s4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s4.bind(("127.0.0.1", 0))
-    cand = s4.getsockname()[1]
-    s4.listen(5)
-    s6 = None
+    bound = []
     try:
-        s6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
-        s6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-        s6.bind(("::1", cand))
-        s6.listen(5)
+        s4w = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        if sys.platform == "darwin":
+            s4w.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s4w.bind(("0.0.0.0", 0))
+        cand = s4w.getsockname()[1]
+        s4w.listen(5)
+        bound.append(s4w)
+
+        s6w = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        s6w.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        if sys.platform == "darwin":
+            s6w.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s6w.bind(("::", cand))
+        s6w.listen(5)
+        bound.append(s6w)
+
+        if sys.platform == "darwin":
+            for ip in sorted(v4_addrs):
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind((ip, cand))
+                s.listen(5)
+                bound.append(s)
+            for ip in sorted(v6_addrs):
+                s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+                s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind((ip, cand))
+                s.listen(5)
+                bound.append(s)
+
+        sockets = bound
+        port = cand
+        break
     except OSError:
-        if s6 is not None:
-            s6.close()
-        s4.close()
-        continue
-    sockets = [s4, s6]
-    port = cand
-    break
+        for s in bound:
+            s.close()
 if port is None:
-    s4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s4.bind(("127.0.0.1", 0))
-    s4.listen(5)
-    port = s4.getsockname()[1]
-    sockets = [s4]
+    sys.exit(1)
 open({port_file!r}, "w").write(str(port))
 time.sleep(30)
 """)
     port = int(wait_file(port_file))
 
     rl = run_garrote("list", "--ports", "--json")
-    assert rl.returncode == 0, f"list --ports rc={rl.returncode} stderr={rl.stderr}"
+    require(rl.returncode == 0, f"list --ports rc={rl.returncode} stderr={rl.stderr}")
     dl = json.loads(rl.stdout)
-    assert dl["version"] == 1 and dl["command"] == "list" and dl["status"] == "ok", dl
+    require(dl["version"] == 1 and dl["command"] == "list" and dl["status"] == "ok", f"bad list payload: {dl}")
     matched_proc = [pr for pr in dl["processes"] if pr["pid"] == p6.pid]
-    assert len(matched_proc) == 1, f"expected pid {p6.pid} in list --ports: {dl}"
-    assert f"tcp:{port}" in matched_proc[0]["ports"], matched_proc[0]
+    require(len(matched_proc) == 1, f"expected pid {p6.pid} in list --ports: {dl}")
+    require(f"tcp:{port}" in matched_proc[0]["ports"], f"missing tcp:{port} in {matched_proc[0]}")
 
-    # Verify exclusive ownership of :port across all addresses before sending any kill signal
+    # Verify exclusive port discovery and kill-plan resolution via :port (never disabled by PYTHONOPTIMIZE)
     rp_check = run_garrote("list", "--ports", "--json", f":{port}")
-    assert rp_check.returncode == 0, f"exclusive port check rc={rp_check.returncode} stderr={rp_check.stderr}"
+    require(rp_check.returncode == 0, f"exclusive port check rc={rp_check.returncode} stderr={rp_check.stderr}")
     dp_check = json.loads(rp_check.stdout)
-    assert dp_check["hidden_ports"] == [], f"unexpected hidden listener on :{port}: {dp_check}"
-    assert [pr["pid"] for pr in dp_check["processes"]] == [p6.pid], f"unrelated listener on :{port}: {dp_check}"
+    require(dp_check["hidden_ports"] == [], f"unexpected hidden listener on :{port}: {dp_check}")
+    require([pr["pid"] for pr in dp_check["processes"]] == [p6.pid], f"unrelated listener on :{port}: {dp_check}")
 
-    rk = run_garrote(f":{port}", "--json")
-    assert rk.returncode == 0, f"kill port rc={rk.returncode} stdout={rk.stdout} stderr={rk.stderr}"
+    r_dry = run_garrote("--dry-run", "--json", f":{port}")
+    require(r_dry.returncode == 0, f"dry-run port rc={r_dry.returncode} stdout={r_dry.stdout} stderr={r_dry.stderr}")
+    d_dry = json.loads(r_dry.stdout)
+    require(d_dry["status"] == "dry_run" and d_dry["dry_run"] is True, f"bad dry-run status: {d_dry}")
+    require(len(d_dry["results"]) == 1 and d_dry["results"][0]["pid"] == p6.pid, f"unexpected dry-run target: {d_dry}")
+    require(d_dry["results"][0]["outcome"] == "would_kill", f"unexpected dry-run outcome: {d_dry}")
+
+    # Terminate strictly by verified fixture PID so live E2E never dispatches unrestricted port signals on shared hosts
+    rk = run_garrote(f"pid:{p6.pid}", "--json")
+    require(rk.returncode == 0, f"kill fixture pid rc={rk.returncode} stdout={rk.stdout} stderr={rk.stderr}")
     dk = json.loads(rk.stdout)
-    assert dk["status"] == "ok", dk
-    assert len(dk["results"]) == 1 and dk["results"][0]["pid"] == p6.pid, dk
+    require(dk["status"] == "ok", f"bad kill status: {dk}")
+    require(len(dk["results"]) == 1 and dk["results"][0]["pid"] == p6.pid, f"bad kill results: {dk}")
     p6.wait(timeout=3)
 
-    # Verify port is immediately re-bindable
-    test_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    # Verify port is immediately re-bindable on both IPv4 and IPv6
+    test_s4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    test_s6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
     try:
-        test_sock.bind(("127.0.0.1", port))
+        test_s4.bind(("0.0.0.0", port))
+        test_s6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        test_s6.bind(("::", port))
     finally:
-        test_sock.close()
-    print(f"  PASS: ephemeral TCP :{port} discovered via list --ports --json, killed, and re-bound")
+        test_s4.close()
+        test_s6.close()
+    print(f"  PASS: ephemeral TCP :{port} discovered via list/dry-run, killed by verified PID, and re-bound dual-stack")
 
     # 7. Guardrails (pid 1, pid:-1, ancestor/self pid, invalid --json)
     rg1 = run_garrote("1")
