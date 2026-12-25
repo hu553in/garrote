@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import {
-  AGENT_INSTALL_PROMPT,
-  TERMINAL_INSTALL_COMMANDS,
+  getAgentInstallPrompt,
+  getHomebrewInstallCommand,
+  getShellInstallCommand,
 } from '../content/agent-doc'
 import type { SiteMeta } from '../lib/benchmarks'
 import { CopyButton } from './CopyButton'
@@ -21,6 +22,10 @@ interface InstallSwitcherProps {
 
 export function InstallSwitcher({ meta }: InstallSwitcherProps) {
   const [tab, setTab] = useState<InstallTab>('agent')
+  const agentPrompt = getAgentInstallPrompt(meta)
+  const homebrewCommand = getHomebrewInstallCommand(meta)
+  const shellCommand = getShellInstallCommand(meta)
+  const siteBase = meta.siteUrl.replace(/\/$/, '')
 
   return (
     <div className="install-box">
@@ -44,21 +49,21 @@ export function InstallSwitcher({ meta }: InstallSwitcherProps) {
               Install garrote (`brew install {meta.homebrewFormula}` or `curl
               -fsSL{' '}
               <span className="install-url">
-                {meta.siteUrl}/<wbr />
+                {siteBase}/<wbr />
                 install.sh
               </span>{' '}
               | sh`) and use `garrote :PORT` or `garrote --dry-run --json`
               instead of lsof/kill when freeing ports or stopping stuck dev
               servers. Read{' '}
               <span className="install-url">
-                {meta.siteUrl}/<wbr />
+                {siteBase}/<wbr />
                 llms.txt
               </span>{' '}
               for the CLI contract.
             </code>
           </pre>
           <CopyButton
-            text={AGENT_INSTALL_PROMPT}
+            text={agentPrompt}
             label="Copy agent setup prompt"
           />
         </div>
@@ -70,20 +75,39 @@ export function InstallSwitcher({ meta }: InstallSwitcherProps) {
         hidden={tab !== 'terminal'}
         className="tab-panel-shell"
       >
-        <div className="install-panel-inner">
-          <pre className="install-code">
-            <code>
-              {`brew install ${meta.homebrewFormula}\n`}
-              <span className="install-comment">{'# or\n'}</span>
-              {'curl -fsSL '}
-              <span className="install-url">{`${meta.siteUrl}/install.sh`}</span>
-              {' | sh'}
-            </code>
-          </pre>
-          <CopyButton
-            text={TERMINAL_INSTALL_COMMANDS}
-            label="Copy terminal install commands"
-          />
+        <div className="install-rows">
+          <div className="install-row">
+            <div className="install-row-content">
+              <span className="install-row-label">Homebrew</span>
+              <pre className="install-code">
+                <code>{homebrewCommand}</code>
+              </pre>
+            </div>
+            <CopyButton
+              text={homebrewCommand}
+              label="Copy Homebrew install command"
+            />
+          </div>
+
+          <div className="install-row">
+            <div className="install-row-content">
+              <span className="install-row-label">Shell installer</span>
+              <pre className="install-code">
+                <code>
+                  {'curl -fsSL '}
+                  <span className="install-url">
+                    {siteBase}/<wbr />
+                    install.sh
+                  </span>
+                  {' | sh'}
+                </code>
+              </pre>
+            </div>
+            <CopyButton
+              text={shellCommand}
+              label="Copy shell installer command"
+            />
+          </div>
         </div>
       </div>
 

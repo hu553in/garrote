@@ -68,21 +68,8 @@ export function CliBand() {
                           : line.tone === 'dim'
                             ? 'cli-line cli-line-dim'
                             : 'cli-line cli-line-hi'
-                      const badgeSoft =
-                        line.badge === 'RESCAN' || line.badge === 'SIGINT'
                       return (
                         <span key={`${example.id}-${index}`} className={toneClass}>
-                          {line.badge ? (
-                            <span
-                              className={
-                                badgeSoft
-                                  ? 'cli-badge cli-badge-soft'
-                                  : 'cli-badge'
-                              }
-                            >
-                              {line.badge}
-                            </span>
-                          ) : null}
                           {line.text}
                           {index < example.lines.length - 1 ? '\n' : ''}
                         </span>

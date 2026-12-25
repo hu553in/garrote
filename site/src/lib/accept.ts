@@ -4,48 +4,183 @@ interface MediaRange {
   type: string
   subtype: string
   q: number
+  charsetMatched: boolean
 }
 
-function parseAcceptHeader(header: string): MediaRange[] {
-  const ranges: MediaRange[] = []
+const TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+const Q_VALUE_RE = /^(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)$/
 
-  for (const rawPart of header.split(',')) {
-    const part = rawPart.trim()
-    if (!part) continue
+function splitOutsideQuotes(
+  input: string,
+  delimiter: string,
+  dropUnterminatedTail: boolean,
+): string[] | null {
+  const parts: string[] = []
+  let current = ''
+  let inQuotes = false
+  let escaped = false
 
-    const segments = part.split(';').map((s) => s.trim())
-    const mediaType = segments[0]?.toLowerCase() ?? ''
-    const slash = mediaType.indexOf('/')
-    if (slash <= 0 || slash === mediaType.length - 1) continue
-
-    const type = mediaType.slice(0, slash).trim()
-    const subtype = mediaType.slice(slash + 1).trim()
-    if (!type || !subtype) continue
-
-    let q = 1
-    let validQ = true
-    for (let i = 1; i < segments.length; i++) {
-      const param = segments[i] ?? ''
-      const eq = param.indexOf('=')
-      if (eq === -1) continue
-      const key = param.slice(0, eq).trim().toLowerCase()
-      if (key === 'q') {
-        const rawValue = param.slice(eq + 1).trim()
-        const parsed = Number(rawValue)
-        if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
-          validQ = false
-        } else {
-          q = parsed
-        }
-        break
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!
+    if (inQuotes) {
+      current += ch
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        inQuotes = false
       }
+      continue
     }
 
-    if (!validQ) continue
-    ranges.push({ type, subtype, q })
+    if (ch === '"') {
+      inQuotes = true
+      current += ch
+    } else if (ch === delimiter) {
+      parts.push(current)
+      current = ''
+    } else {
+      current += ch
+    }
   }
 
-  return ranges
+  if (inQuotes || escaped) {
+    return dropUnterminatedTail ? parts : null
+  }
+
+  parts.push(current)
+  return parts
+}
+
+function parseParamValue(
+  raw: string,
+): { value: string; quoted: boolean } | null {
+  if (!raw) return null
+
+  if (raw[0] === '"') {
+    if (raw.length < 2 || raw[raw.length - 1] !== '"') {
+      return null
+    }
+    let out = ''
+    let escaped = false
+    for (let i = 1; i < raw.length - 1; i++) {
+      const ch = raw[i]!
+      if (escaped) {
+        out += ch
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        return null
+      } else {
+        out += ch
+      }
+    }
+    if (escaped) {
+      return null
+    }
+    return { value: out, quoted: true }
+  }
+
+  if (!TOKEN_RE.test(raw)) {
+    return null
+  }
+  return { value: raw, quoted: false }
+}
+
+function parseMediaRange(rawRange: string): MediaRange | null {
+  const segments = splitOutsideQuotes(rawRange, ';', false)
+  if (!segments || segments.length === 0) {
+    return null
+  }
+
+  const mediaType = segments[0]!.trim().toLowerCase()
+  const slash = mediaType.indexOf('/')
+  if (
+    slash <= 0 ||
+    slash !== mediaType.lastIndexOf('/') ||
+    slash === mediaType.length - 1
+  ) {
+    return null
+  }
+
+  const type = mediaType.slice(0, slash)
+  const subtype = mediaType.slice(slash + 1)
+  if (!TOKEN_RE.test(type) || !TOKEN_RE.test(subtype)) {
+    return null
+  }
+  if (type === '*' && subtype !== '*') {
+    return null
+  }
+
+  let q = 1
+  let seenQ = false
+  let charsetMatched = false
+
+  for (let i = 1; i < segments.length; i++) {
+    const seg = segments[i]!.trim()
+    if (!seg) continue
+
+    const eq = seg.indexOf('=')
+    if (eq <= 0) {
+      return null
+    }
+
+    const key = seg.slice(0, eq).toLowerCase()
+    if (!TOKEN_RE.test(key)) {
+      return null
+    }
+
+    const parsedVal = parseParamValue(seg.slice(eq + 1))
+    if (!parsedVal) {
+      return null
+    }
+
+    if (key === 'q') {
+      if (seenQ || parsedVal.quoted || !Q_VALUE_RE.test(parsedVal.value)) {
+        return null
+      }
+      seenQ = true
+      q = Number(parsedVal.value)
+      continue
+    }
+
+    if (key === 'charset') {
+      if (parsedVal.value.toLowerCase() !== 'utf-8') {
+        return null
+      }
+      charsetMatched = true
+    }
+  }
+
+  return { type, subtype, q, charsetMatched }
+}
+
+function parseAcceptHeader(header: string): {
+  ranges: MediaRange[]
+  hasNonEmptyElement: boolean
+} {
+  const rawParts = splitOutsideQuotes(header, ',', true) ?? []
+  const ranges: MediaRange[] = []
+  let hasNonEmptyElement = false
+
+  for (const rawPart of rawParts) {
+    const trimmed = rawPart.trim()
+    if (!trimmed) continue
+    hasNonEmptyElement = true
+
+    const parsed = parseMediaRange(trimmed)
+    if (parsed) {
+      ranges.push(parsed)
+    }
+  }
+
+  if (!hasNonEmptyElement && header.includes('"')) {
+    hasNonEmptyElement = true
+  }
+
+  return { ranges, hasNonEmptyElement }
 }
 
 function matchQuality(
@@ -57,16 +192,18 @@ function matchQuality(
   let bestQ = 0
 
   for (const range of ranges) {
-    let specificity = 0
+    let base = 0
     if (range.type === targetType && range.subtype === targetSubtype) {
-      specificity = 3
+      base = 3
     } else if (range.type === targetType && range.subtype === '*') {
-      specificity = 2
+      base = 2
     } else if (range.type === '*' && range.subtype === '*') {
-      specificity = 1
+      base = 1
     } else {
       continue
     }
+
+    const specificity = base * 10 + (range.charsetMatched ? 1 : 0)
 
     if (
       specificity > bestSpecificity ||
@@ -79,7 +216,7 @@ function matchQuality(
 
   return {
     q: bestSpecificity > 0 ? bestQ : 0,
-    explicit: bestSpecificity === 3 && bestQ > 0,
+    explicit: bestSpecificity >= 30 && bestQ > 0,
   }
 }
 
@@ -88,7 +225,10 @@ export function negotiateAccept(acceptHeader: string | null): NegotiatedFormat {
     return 'html'
   }
 
-  const ranges = parseAcceptHeader(acceptHeader)
+  const { ranges, hasNonEmptyElement } = parseAcceptHeader(acceptHeader)
+  if (!hasNonEmptyElement) {
+    return 'html'
+  }
   if (ranges.length === 0) {
     return 'not-acceptable'
   }

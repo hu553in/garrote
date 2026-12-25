@@ -9,6 +9,7 @@
     "prebuild": "npm run sync",
     "build": "vite build && tsc --noEmit",
     "preview": "vite preview --port 4321",
+    "test": "node scripts/test-accept.mjs",
     "deploy": "npm run build && wrangler deploy",
     "typecheck": "tsc --noEmit"
   },

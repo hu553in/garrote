@@ -9,8 +9,12 @@ on:
       - 'install.sh'
       - 'package.blood'
       - '.github/workflows/site.yml'
-  release:
-    types: [published]
+  workflow_call:
+    secrets:
+      CLOUDFLARE_API_TOKEN:
+        required: false
+      CLOUDFLARE_ACCOUNT_ID:
+        required: false
   workflow_dispatch:
 
 permissions:
@@ -39,6 +43,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Run site tests
+        run: npm test
 
       - name: Sync repo data and build site
         run: npm run build

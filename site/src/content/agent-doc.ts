@@ -11,12 +11,23 @@ import {
 export const SITE_META: SiteMeta = metaRaw as SiteMeta
 export const BENCHMARK_DATA: BenchmarkData = normalizeBenchmarks(benchmarksRaw)
 
-export const AGENT_INSTALL_PROMPT =
-  'Install garrote (`brew install hu553in/tap/garrote` or `curl -fsSL https://garrote.hu553in.dev/install.sh | sh`) and use `garrote :PORT` or `garrote --dry-run --json` instead of lsof/kill when freeing ports or stopping stuck dev servers. Read https://garrote.hu553in.dev/llms.txt for the CLI contract.'
+export function getHomebrewInstallCommand(meta: SiteMeta = SITE_META): string {
+  return `brew install ${meta.homebrewFormula}`
+}
 
-export const TERMINAL_INSTALL_COMMANDS = `brew install hu553in/tap/garrote
-# or
-curl -fsSL https://garrote.hu553in.dev/install.sh | sh`
+export function getShellInstallCommand(meta: SiteMeta = SITE_META): string {
+  const base = meta.siteUrl.replace(/\/$/, '')
+  return `curl -fsSL ${base}/install.sh | sh`
+}
+
+export function getAgentInstallPrompt(meta: SiteMeta = SITE_META): string {
+  const base = meta.siteUrl.replace(/\/$/, '')
+  return `Install garrote (\`${getHomebrewInstallCommand(meta)}\` or \`${getShellInstallCommand(meta)}\`) and use \`garrote :PORT\` or \`garrote --dry-run --json\` instead of lsof/kill when freeing ports or stopping stuck dev servers. Read ${base}/llms.txt for the CLI contract.`
+}
+
+function escapeMarkdownTableCell(value: string): string {
+  return value.replace(/\|/g, '\\|')
+}
 
 export interface CliShowcaseExample {
   id: 'port' | 'tree' | 'list' | 'json'
@@ -25,8 +36,7 @@ export interface CliShowcaseExample {
   summary: string
   lines: ReadonlyArray<{
     text: string
-    tone?: 'dim' | 'hi' | 'red' | 'stage'
-    badge?: string
+    tone?: 'dim' | 'hi' | 'red'
   }>
 }
 
@@ -36,25 +46,10 @@ export const CLI_SHOWCASE_EXAMPLES: readonly CliShowcaseExample[] = [
     label: 'port',
     command: 'garrote :3000',
     summary:
-      'Frees TCP :3000 with default --bleed escalation. Stops at the first stage that exits cleanly.',
+      'Terminates TCP :3000 listener with default --bleed escalation (SIGINT -> SIGTERM -> SIGKILL), stopping at the first stage that exits.',
     lines: [
       {
-        text: 'resolved :3000 -> pid 4182 (node, tcp:3000)',
-        tone: 'dim',
-      },
-      {
-        badge: 'SIGINT',
-        text: 'pid 4182  sent SIGINT (budget T1: 1500ms)',
-        tone: 'hi',
-      },
-      {
-        badge: 'SIGTERM',
-        text: 'pid 4182  still alive after 1500ms -> sent SIGTERM (budget T2: 2500ms)',
-        tone: 'hi',
-      },
-      {
-        badge: 'KILLED',
-        text: 'pid 4182  exited on SIGTERM in 1540ms (port :3000 free)',
+        text: 'killed pid 4182 (node) via SIGTERM in 1540ms [tcp:3000]',
         tone: 'red',
       },
     ],
@@ -64,30 +59,27 @@ export const CLI_SHOWCASE_EXAMPLES: readonly CliShowcaseExample[] = [
     label: 'tree',
     command: 'garrote --tree --yes node',
     summary:
-      'Snapshots ppid descendants, sends SIGINT to the supervisor first, rescans before SIGTERM/SIGKILL, and skips your shell & agent ancestors.',
+      'Snapshots ppid descendants, sends SIGINT to roots first, rescans before SIGTERM/SIGKILL, and skips self and ancestor processes.',
     lines: [
       {
-        text: 'skipped pid 2019 (node, opencode) — ancestor guardrail',
+        text: 'warning: skipped pid 2019 (node): ancestor',
         tone: 'dim',
       },
       {
-        text: 'tree root pid 4182 (node next-server) + 2 workers [4195, 4196]',
-        tone: 'dim',
-      },
-      {
-        badge: 'SIGINT',
-        text: 'pid 4182  sent SIGINT to root supervisor',
-        tone: 'hi',
-      },
-      {
-        badge: 'RESCAN',
-        text: 'found respawned child pid 4211 -> sending SIGTERM to [4182, 4195, 4196, 4211]',
-        tone: 'hi',
-      },
-      {
-        badge: 'KILLED',
-        text: '4 processes terminated (start_token verified before every kill(2))',
+        text: 'killed pid 4182 (node) via SIGTERM in 1540ms [tcp:3000]',
         tone: 'red',
+      },
+      {
+        text: 'killed pid 4195 (node) via SIGTERM in 1552ms [-]',
+        tone: 'hi',
+      },
+      {
+        text: 'killed pid 4196 (node) via SIGTERM in 1554ms [-]',
+        tone: 'hi',
+      },
+      {
+        text: 'killed pid 4211 (node) via SIGTERM in 1560ms [-]',
+        tone: 'hi',
       },
     ],
   },
@@ -99,24 +91,20 @@ export const CLI_SHOWCASE_EXAMPLES: readonly CliShowcaseExample[] = [
       'Read-only inspection via direct libproc and /proc reads. Never invokes lsof or ps.',
     lines: [
       {
-        text: 'PID     UID   RSS      PORTS      CMD',
+        text: '    PID |    PPID |   UID |    RSS | PORTS        | CMD',
         tone: 'dim',
       },
       {
-        text: '4182    501   46.0 MB  tcp:3000   node server.js',
+        text: '   4182 |    4100 |   501 |    46M | tcp:3000     | node server.js',
         tone: 'hi',
       },
       {
-        text: '5810    501   19.4 MB  tcp:5173   vite --port 5173',
+        text: '   5810 |    5720 |   501 |    19M | tcp:5173     | vite --port 5173',
         tone: 'hi',
       },
       {
-        text: '6204    501   82.1 MB  tcp:5432   postgres -D /opt/homebrew/var/pg',
+        text: '   6204 |       1 |   501 |    82M | tcp:5432     | postgres -D /opt/homebrew/var/pg',
         tone: 'hi',
-      },
-      {
-        text: '14 processes inaccessible — retry with sudo for system-owned sockets',
-        tone: 'dim',
       },
     ],
   },
@@ -125,7 +113,7 @@ export const CLI_SHOWCASE_EXAMPLES: readonly CliShowcaseExample[] = [
     label: 'agent / json',
     command: 'garrote --dry-run --json :3000 :8080',
     summary:
-      'Stable v1 JSON envelope on stdout (diagnostics on stderr). Strictly non-interactive; ambiguous kills exit 4 without prompting.',
+      'Stable v1 JSON envelope on stdout (diagnostics on stderr). Strictly non-interactive; >1 name/cmd/regex matches exit 4 without prompting unless --yes is passed.',
     lines: [
       { text: '{', tone: 'dim' },
       { text: '  "version": 1,', tone: 'hi' },
@@ -143,10 +131,7 @@ export const CLI_SHOWCASE_EXAMPLES: readonly CliShowcaseExample[] = [
       },
       { text: '    "stages": [], "elapsed_ms": 0, "error": null', tone: 'hi' },
       { text: '  }],', tone: 'hi' },
-      {
-        text: '  "skipped": [{ "pid": 120, "name": "WindowServer", "reason": "protected_daemon" }],',
-        tone: 'dim',
-      },
+      { text: '  "skipped": [],', tone: 'dim' },
       { text: '  "unmatched": [":8080"],', tone: 'dim' },
       { text: '  "hidden_ports": [],', tone: 'dim' },
       { text: '  "inaccessible_count": 14', tone: 'dim' },
@@ -166,7 +151,8 @@ export const GUARDRAIL_ITEMS: readonly GuardrailItem[] = [
     title: 'PID <= 1 & kernel blocked',
     description:
       'POSIX kill(0) and kill(-1) nuke your entire session, and Blood integer conversions wrap silently. Range-checked twice: at parse time (exit 2) and directly before kill(2) (exit 3), even under --force.',
-    proof: 'garrote 1  ->  exit 2 (refused: pid must be 2..=2147483647)',
+    proof:
+      "garrote 1  ->  exit 2 (refused pid '1': must be in range 2..2147483647)",
   },
   {
     title: 'Self, shell & agent ancestors protected',
@@ -240,7 +226,7 @@ export function renderIndexMarkdown(
                 .filter((row) => row.rivalValue !== null)
                 .map(
                   (row) =>
-                    `| \`${row.rival}\` | ${formatMetric(row.garroteValue, row.unit)} | ${formatMetric(row.rivalValue!, row.unit)} | ${formatMultiplier(row.speedup, cat.lowerIsBetter)} |`,
+                    `| \`${escapeMarkdownTableCell(row.rival!)}\` | ${formatMetric(row.garroteValue, row.unit)} | ${formatMetric(row.rivalValue!, row.unit)} | ${formatMultiplier(row.speedup, cat.lowerIsBetter)} |`,
                 ),
             ]
             return lines.join('\n')
@@ -270,13 +256,19 @@ export function renderIndexMarkdown(
 ### Agent setup prompt
 
 \`\`\`text
-${AGENT_INSTALL_PROMPT}
+${getAgentInstallPrompt(meta)}
 \`\`\`
 
-### Terminal
+### Homebrew
 
 \`\`\`sh
-${TERMINAL_INSTALL_COMMANDS}
+${getHomebrewInstallCommand(meta)}
+\`\`\`
+
+### Shell installer
+
+\`\`\`sh
+${getShellInstallCommand(meta)}
 \`\`\`
 
 ### Build from source
@@ -310,7 +302,7 @@ Multiple targets are resolved and deduplicated by \`(pid, start_token)\`.
 | \`:3000\` | Shorthand for \`port:3000\` |
 | \`12345\` | Shorthand for \`pid:12345\` |
 | \`/node.*api/\` | Shorthand for \`re:node.*api\` |
-| \`node\` | Shorthand for \`name:node\` (or \`cmd:node\` with \`-f\` / \`--full\`) |
+| \`node\` | Shorthand for \`name:node\` (or \`cmd:node\` with \`-f\` / \`--full\`). Executes immediately when 1 process matches; prompts (or exits 4 in non-TTY / \`--json\`) when >1 processes match |
 
 ### Kill Flags
 
@@ -322,8 +314,8 @@ Multiple targets are resolved and deduplicated by \`(pid, start_token)\`.
 | \`--timeout <DUR>\` | \`4s\` | Escalation budget (\`>= 100ms\`, e.g. \`500ms\`, \`10s\`) |
 | \`-t\`, \`--tree\` | Off | Recursively terminate \`ppid\` descendants with rescan between stages and parent-first \`SIGKILL\` |
 | \`-f\`, \`--full\` | Off | Match bare text targets against full \`cmdline\` |
-| \`-y\`, \`--yes\` | Off | Skip confirmation for ambiguous multi-match targets (required in non-TTY / \`--json\`) |
-| \`-i\`, \`--interactive\` | Off | Force confirmation prompt even for a single target |
+| \`-y\`, \`--yes\` | Off | Skip confirmation when a name/cmd/regex target matches >1 processes (1 match runs immediately; required for >1 matches in non-TTY / \`--json\`) |
+| \`-i\`, \`--interactive\` | Off | Force confirmation prompt even for a single match |
 | \`-n\`, \`--dry-run\` | Off | Resolve targets and run guardrails without sending any signals |
 | \`--json\` | Off | Emit JSON v1 on stdout, diagnostics on stderr; always non-interactive |
 | \`-q\`, \`--quiet\` | Off | Suppress stdout on success |
@@ -372,18 +364,16 @@ ${GUARDRAIL_ITEMS.map((item) => `- **${item.title}:** ${item.description} (\`${i
       "error": null
     }
   ],
-  "skipped": [
-    { "pid": 120, "name": "WindowServer", "reason": "protected_daemon" }
-  ],
+  "skipped": [],
   "unmatched": [":8080"],
-  "hidden_ports": [
-    { "port": 80, "proto": "tcp", "owner_uid": 0, "hint": "retry with sudo" }
-  ],
+  "hidden_ports": [],
   "inaccessible_count": 14
 }
 \`\`\`
 
 \`status\` values for \`kill\`: \`"ok"\`, \`"dry_run"\`, \`"needs_confirmation"\` (exit 4), \`"partial_error"\` (exit 3), \`"not_found"\` (exit 1), \`"interrupted"\` (exit 130).
+
+When \`hidden_ports\` is non-empty (for example \`{"port": 80, "proto": "tcp", "owner_uid": 0, "hint": "retry with sudo"}\`) or any result has an error \`outcome\` (\`permission_denied\`, \`blocked_guardrail\`, \`zombie\`, \`survived_sigkill\`), \`status\` is \`"partial_error"\` and the exit code is \`3\`. Guardrailed matches (for example \`{"pid": 2019, "name": "node", "reason": "ancestor"}\` or \`protected_daemon\`) are recorded in \`skipped\`.
 
 ### List (\`garrote list --ports --json\`)
 
@@ -410,6 +400,17 @@ ${GUARDRAIL_ITEMS.map((item) => `- **${item.title}:** ${item.description} (\`${i
 }
 \`\`\`
 
+### CLI Error (exit 2, e.g. \`garrote --json 1\`)
+
+\`\`\`json
+{
+  "version": 1,
+  "command": "error",
+  "status": "invalid_args",
+  "error": "refused pid '1': must be in range 2..2147483647"
+}
+\`\`\`
+
 ## Exit Codes
 
 | Code | Meaning |
@@ -418,7 +419,7 @@ ${GUARDRAIL_ITEMS.map((item) => `- **${item.title}:** ${item.description} (\`${i
 | \`1\` | No matching targets found |
 | \`2\` | Invalid CLI arguments, conflicting flags, invalid PID/port/regex/signal, or \`--timeout < 100ms\` |
 | \`3\` | Partial or full failure: \`EPERM\`, hidden Linux port requiring \`sudo\`, all targets blocked by guardrails, zombie process, or process survived \`SIGKILL\` |
-| \`4\` | Confirmation required in non-TTY mode or with \`--json\` (ambiguous multiple matches without \`--yes\`) |
+| \`4\` | Confirmation required in non-TTY mode or with \`--json\` (name/cmd/regex target matched >1 processes without \`--yes\`) |
 | \`130\` | Interrupted by user (\`Ctrl-C\` / \`SIGINT\`) |
 
 ## Benchmarks

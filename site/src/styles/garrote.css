@@ -518,6 +518,44 @@ a.ink-stamp:active::before {
   background-color: var(--g-surface-hover);
 }
 
+.install-rows {
+  display: flex;
+  flex-direction: column;
+  border-block: 1px solid var(--g-rule);
+  background-color: var(--g-surface);
+}
+
+.install-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.6rem 1.25rem;
+  padding: 0.9rem 1.15rem;
+  transition: background-color 0.15s ease;
+}
+
+.install-row + .install-row {
+  border-block-start: 1px solid var(--g-rule);
+}
+
+.install-row:hover {
+  background-color: var(--g-surface-hover);
+}
+
+.install-row-content {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-inline-size: 0;
+}
+
+.install-row-label {
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--g-ink-3);
+}
+
 .install-code {
   margin: 0;
   min-inline-size: 0;
@@ -530,10 +568,6 @@ a.ink-stamp:active::before {
 
 .install-url {
   color: var(--g-red-bright);
-}
-
-.install-comment {
-  color: var(--g-ink-3);
 }
 
 .install-links {
@@ -676,6 +710,8 @@ a.ink-stamp:active::before {
 
 .bench-table-wrap {
   overflow-x: auto;
+  max-inline-size: 100%;
+  -webkit-overflow-scrolling: touch;
   margin-block-start: 0.4rem;
 }
 
@@ -913,41 +949,6 @@ a.ink-stamp:active::before {
 
 .cli-line-red {
   color: var(--g-red-bright);
-}
-
-.cli-badge {
-  position: relative;
-  z-index: 0;
-  display: inline-block;
-  min-inline-size: 8.8ch;
-  margin-inline-end: 1.25ch;
-  padding: 0 0.7ch;
-  text-align: center;
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--g-ground);
-  isolation: isolate;
-}
-
-.cli-badge::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background-color: var(--g-red);
-  border-radius: 2px;
-  filter: url(#stamp-ink-2);
-}
-
-.cli-badge-soft {
-  color: var(--g-ink-lead);
-}
-
-.cli-badge-soft::before {
-  background-color: #272524;
-  filter: none;
 }
 
 /* --------------------------------------------------------------------------
@@ -1222,16 +1223,13 @@ a.ink-stamp:active::before {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .install-panel-inner {
+  .install-panel-inner,
+  .install-row {
     grid-template-columns: minmax(0, 1fr);
   }
 
   .copy-wrap {
     justify-self: end;
-  }
-
-  .bench-table .col-rival-num {
-    display: none;
   }
 }
 
@@ -1256,13 +1254,9 @@ a.ink-stamp:active::before {
     white-space: normal;
   }
 
-  .bench-table .col-garrote-num {
-    display: none;
-  }
-
   .bench-table .bench-bar-cell {
     width: 30%;
-    min-inline-size: 4.5rem;
+    min-inline-size: 5rem;
   }
 
   .bench-table {
@@ -1274,6 +1268,8 @@ a.ink-stamp:active::before {
   .ink-stamp::before,
   .tab-btn,
   .copy-btn,
+  .install-panel-inner,
+  .install-row,
   .topbar-nav a,
   .install-links a,
   .rail-link,
