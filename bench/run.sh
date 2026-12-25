@@ -363,6 +363,9 @@ else:
         pass
     os_ver = f"{platform.system()} {platform.release()}"
 
+def sanitize_cmd(cmd_str):
+    return cmd_str.replace(garrote_bin, "./garrote")
+
 def load_hf(name):
     data = json.load(open(os.path.join(tmpdir, name)))
     rows = []
@@ -375,7 +378,7 @@ def load_hf(name):
                 raise RuntimeError(f"benchmark {r['command']!r} had non-zero exit codes: {bad[:5]}")
             rows.append({
                 "name": r.get("name") or r["command"],
-                "command": r["command"],
+                "command": sanitize_cmd(r["command"]),
                 "mean_ms": round(tw["mean"] * 1000.0, 3),
                 "median_ms": round(tw["median"] * 1000.0, 3),
                 "min_ms": round(tw["min"] * 1000.0, 3),
@@ -389,7 +392,7 @@ def load_hf(name):
                 raise RuntimeError(f"benchmark {r['command']!r} had non-zero exit codes: {bad[:5]}")
             rows.append({
                 "name": r.get("name") or r["command"],
-                "command": r["command"],
+                "command": sanitize_cmd(r["command"]),
                 "mean_ms": round(r["mean"] * 1000.0, 3),
                 "median_ms": round(r["median"] * 1000.0, 3),
                 "min_ms": round(r["min"] * 1000.0, 3),

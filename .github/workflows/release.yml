@@ -240,7 +240,7 @@ jobs:
 
           git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/hu553in/homebrew-tap.git" tap
           mkdir -p tap/Formula
-          cat > tap/Formula/garrote.rb <<EOF
+          sed 's/^          //' > tap/Formula/garrote.rb <<EOF
           class Garrote < Formula
             desc "Native process and port killer written in Blood"
             homepage "https://garrote.hu553in.dev"

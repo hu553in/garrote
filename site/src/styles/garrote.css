@@ -731,7 +731,6 @@ a.ink-stamp:active::before {
   padding: 0.55rem 0.75rem 0.55rem 0;
   border-block-end: 1px solid var(--g-rule);
   white-space: nowrap;
-  text-wrap: balance;
 }
 
 .bench-table th.num,
@@ -1255,8 +1254,8 @@ a.ink-stamp:active::before {
   }
 
   .bench-table .bench-bar-cell {
-    width: 30%;
-    min-inline-size: 5rem;
+    width: auto;
+    min-inline-size: 7.5rem;
   }
 
   .bench-table {

@@ -219,22 +219,22 @@ export function normalizeBenchmarks(input: unknown): BenchmarkData {
       id: 'port-discovery',
       label: 'port discovery',
       headline:
-        'Pure socket-to-PID discovery latency with zero signal delivery. Direct libproc / /proc reads vs lsof.',
+        'Pure TCP LISTEN socket-to-PID discovery latency with zero signal delivery. Direct libproc / /proc reads vs lsof.',
       unit: 'ms',
       lowerIsBetter: true,
       garroteCommand: 'garrote list :<port>',
-      rivalLabel: 'lsof -nP -i :<port>, lsof -i :<port>',
+      rivalLabel: 'lsof -nP -i TCP:<port> -sTCP:LISTEN, lsof -i TCP:<port> -sTCP:LISTEN',
       rows: buildTimedRows(b.port_discovery, 'garrote list :<port>'),
     },
     {
       id: 'port-kill',
       label: 'port kill',
       headline:
-        'Apples-to-apples fire-and-forget TCP port kill (-s TERM) against lsof | xargs kill on an ephemeral server.',
+        'Fire-and-forget TCP port kill dispatch latency (-s TERM) against lsof | xargs kill on an ephemeral server (exit and port re-bind verified per sample via --conclude).',
       unit: 'ms',
       lowerIsBetter: true,
       garroteCommand: 'garrote -s TERM :<port>',
-      rivalLabel: 'lsof -nP -ti :<port> | xargs kill',
+      rivalLabel: 'lsof -nP -ti TCP:<port> -sTCP:LISTEN | xargs kill',
       rows: buildTimedRows(b.port_kill, 'garrote -s TERM :<port>'),
     },
     {

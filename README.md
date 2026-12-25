@@ -2,15 +2,14 @@
 
 A fast, zero-footgun process and port killer with graceful `--bleed` signal escalation, written in [Blood](https://blood-lang.org). Free ports, stop stuck dev servers, and inspect sockets from one native binary without `lsof`, `ps`, or Node.js.
 
-- **3.5×–4.0× faster than `lsof`.** Discovers a listening TCP port in **18.2 ms** vs `lsof -i` at **73.1 ms**, and kills it in **20.9 ms** vs `lsof -nP -ti | xargs kill` at **73.0 ms** (measured on Apple M4 Pro, `hyperfine --warmup 5 --runs 50`, [bench/results.json](bench/results.json)).
-- **Tiny native binary.** **0.98 MiB** (`1,031,412` bytes), **6.14 ms** cold start, zero external runtime dependencies. Direct `libproc` on macOS and `/proc` on Linux.
+- **2.6×–3.5× faster than `lsof`.** Discovers a TCP `LISTEN` port in **21.3 ms** vs `lsof -nP -i TCP:<port> -sTCP:LISTEN` at **55.7 ms** (**2.62×**) and `lsof -i` at **61.1 ms** (**2.87×**), and dispatches a fire-and-forget kill (`-s TERM`) in **19.1 ms** vs `lsof -nP -ti ... | xargs kill` at **65.5 ms** (**3.43×**; measured on Apple M4 Pro, `hyperfine --warmup 5 --runs 50`, [bench/results.json](bench/results.json)).
+- **Tiny native binary.** **1.02 MiB** (`1,064,612` bytes), **6.09 ms** cold start, zero external runtime dependencies. Direct `libproc` on macOS and `/proc` on Linux.
 - **Graceful `--bleed` by default.** Escalates `SIGINT` (1.5 s, auto-skipped on Linux when `SigIgn` bit 1 is set) → `SIGTERM` (2.5 s) → `SIGKILL` (1 s confirmation), stopping as soon as the process exits.
-- **Safe for humans and AI coding agents.** Hard-blocks `pid <= 1`, self, and your entire ancestor chain even under `--force`; verifies `start_token` before every `kill(2)` against PID reuse; emits a stable `--json` v1 contract and exits `4` on non-TTY ambiguity instead of guessing.
+- **Safe for humans and AI coding agents.** Hard-blocks `pid <= 1`, self, and your entire ancestor chain even under `--force`; verifies `start_token` before every `kill(2)` against PID reuse; emits a stable `--json` v1 contract (including code `2` `invalid_args` errors) and exits `4` on non-TTY ambiguity instead of guessing.
 
 ```sh
 $ garrote :3000
-resolved :3000 -> pid 4182 (node, tcp:3000)
-pid 4182  killed via SIGTERM (stages: SIGINT, SIGTERM; 1540ms)
+killed pid 4182 (node) via SIGTERM in 1540ms [tcp:3000]
 
 $ garrote --dry-run --json :3000 :8080
 {"version":1,"command":"kill","status":"dry_run","dry_run":true,"results":[{"pid":4182,"ppid":4100,"name":"node","cmdline":"node server.js","ports":["tcp:3000"],"outcome":"would_kill","final_signal":null,"stages":[],"elapsed_ms":0,"error":null}],"skipped":[],"unmatched":[":8080"],"hidden_ports":[],"inaccessible_count":14}
@@ -48,7 +47,7 @@ BLOOD_CPU=generic blood build garrote.main --release -o garrote
 
 ```sh
 garrote :3000                          # free TCP port 3000 with --bleed escalation
-garrote node                           # interactive picker in TTY; exits 4 in non-TTY without --yes
+garrote node                           # kills immediately on 1 match; prompts on >1 (exits 4 in non-TTY without --yes)
 garrote --tree --yes node              # stop supervisor + respawned workers (parent-first SIGKILL)
 garrote list --ports                   # list listening sockets without lsof
 garrote --dry-run --json :3000 :8080   # structured v1 JSON plan for scripts and AI agents
@@ -72,7 +71,7 @@ garrote -s HUP nginx                   # fire-and-forget reload signal without w
 | --- | --- |
 | `0` | Success, `--dry-run` ok, TTY prompt canceled (`n`/`Ctrl-D`), `list` without targets, or partial multi-target match (warning on stderr) |
 | `1` | No matching targets found |
-| `2` | Invalid CLI syntax, conflicting flags, invalid PID/port/regex/signal, or `--timeout < 100ms` |
+| `2` | Invalid CLI syntax, conflicting flags, invalid PID/port/regex/signal, or `--timeout` outside `100ms..24h` (under `--json`, emits `{"version":1,"command":"error","status":"invalid_args","error":"..."}`) |
 | `3` | `EPERM`, hidden Linux root port (`sudo` needed), all targets blocked by guardrails, zombie process, or survived `SIGKILL` |
 | `4` | Confirmation required in non-TTY mode or `--json` (ambiguous multiple matches without `--yes`) |
 | `130` | Interrupted by `Ctrl-C` (`SIGINT`) |
@@ -87,10 +86,10 @@ Measured on Apple M4 Pro (macOS 27.3.1, `blood 0.0.22`, `hyperfine 2.0.0`, `--wa
 
 | Suite | `garrote` | Baseline | Speedup |
 | --- | --- | --- | --- |
-| Port discovery (`garrote list :<port>`) | **18.2 ms** (± 3.1 ms) | 66.3 ms (`lsof -nP -i`) / 73.1 ms (`lsof -i`) | **3.6× / 4.0× faster** |
-| Port kill (`garrote -s TERM :<port>`) | **20.9 ms** (± 5.4 ms) | 73.0 ms (`lsof -nP -ti \| xargs kill`) | **3.5× faster** |
-| Cold start (`garrote --version`) | **6.14 ms** (± 0.74 ms) | — | — |
-| Release binary size (`BLOOD_CPU=generic`) | **0.98 MiB** (`1,031,412` B) | — | — |
+| Port discovery (`garrote list :<port>`) | **21.3 ms** (± 1.4 ms) | 55.7 ms (`lsof -nP -i TCP:<port> -sTCP:LISTEN`) / 61.1 ms (`lsof -i`) | **2.62× / 2.87× faster** |
+| Port kill dispatch (`garrote -s TERM :<port>`, exit & re-bind verified per run) | **19.1 ms** (± 4.8 ms) | 65.5 ms (`lsof -nP -ti TCP:<port> -sTCP:LISTEN \| xargs kill`) / 66.8 ms (`lsof -ti`) | **3.43× / 3.49× faster** |
+| Cold start (`garrote --version`) | **6.09 ms** (± 1.23 ms) | — | — |
+| Release binary size (`BLOOD_CPU=generic`) | **1.02 MiB** (`1,064,612` B) | — | — |
 
 ---
 
@@ -98,8 +97,8 @@ Measured on Apple M4 Pro (macOS 27.3.1, `blood 0.0.22`, `hyperfine 2.0.0`, `--wa
 
 `garrote` is built on pre-alpha Blood `v0.0.22` to stress-test the language on a real systems CLI:
 
-- **`service Platform` (`needs` / `provide`):** OS syscalls, virtual sleep, and monotonic clocks live behind one Blood service. All 24 unit, property (`pkg/verify`), and engine tests run deterministically in milliseconds on `Platform.Fake` + `Stdio.Capture` without spawning processes.
-- **Minimal, leak-free FFI:** `ffi.symbols` exports only `["kill", "garrote_*"]` — a 55-line portable `c/posix_signal.c` for `sigaction`/`nanosleep`/`CLOCK_MONOTONIC` and a bounds-checked `c/macos_proc.c` for Apple `libproc` and `KERN_PROCARGS2` (strictly stopping at `argc` so `envp` secrets never leak). Linux parses `/proc` directly in Blood using `std.sys.Fs`.
+- **`service Platform` (`needs` / `provide`):** OS syscalls, virtual sleep, interruptible TTY reads, and monotonic clocks live behind one Blood service. All 33 unit, property (`pkg/verify`), and engine tests run deterministically in milliseconds on `Platform.Fake` + `Stdio.Capture` without spawning processes (backed by 12 live OS E2E tests in `tests/e2e.sh`).
+- **Minimal, leak-free FFI:** `ffi.symbols` exports only `["kill", "garrote_*"]` — a 106-line portable `c/posix_signal.c` for `sigaction`/`nanosleep`/`CLOCK_MONOTONIC`/interruptible TTY `read(2)` and a bounds-checked `c/macos_proc.c` for Apple `libproc` and `KERN_PROCARGS2` (aligned by `PROC_FLAG_LP64` and strictly bounded to `argc` so `envp` secrets never leak even when `argv[0]` is empty). Linux parses `/proc` directly in Blood using `std.sys.Fs`.
 
 ---
 
@@ -110,7 +109,7 @@ blood check
 blood test
 BLOOD_CPU=generic blood build garrote.main --release -o ./garrote
 ./tests/e2e.sh ./garrote
-./bench/run.sh ./garrote
+./bench/run.sh
 ```
 
 Website (`site/`, TanStack Start on Cloudflare Workers):
@@ -118,6 +117,7 @@ Website (`site/`, TanStack Start on Cloudflare Workers):
 ```sh
 cd site
 npm ci
+npm test
 npm run dev
 ```
 

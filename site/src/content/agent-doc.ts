@@ -274,7 +274,7 @@ ${getShellInstallCommand(meta)}
 ### Build from source
 
 \`\`\`sh
-git clone ${meta.repoUrl} && cd garrote && blood build garrote.main --release -o garrote
+git clone ${meta.repoUrl} && cd garrote && BLOOD_CPU=generic blood build garrote.main --release -o garrote
 \`\`\`
 
 ## CLI Grammar
@@ -311,7 +311,7 @@ Multiple targets are resolved and deduplicated by \`(pid, start_token)\`.
 | \`--bleed\` | On | Escalate \`SIGINT\` (T1 = 37.5% = 1500ms) -> \`SIGTERM\` (T2 = 62.5% = 2500ms) -> \`SIGKILL\` (wait up to 1000ms) |
 | \`-9\`, \`--force\` | Off | Skip escalation, send \`SIGKILL\` immediately, wait up to 1000ms for exit |
 | \`-s\`, \`--signal <SIG>\` | Unset | Fire-and-forget: send one signal (name like \`HUP\`/\`TERM\`/\`USR1\` or \`1..=31\`) and exit without waiting |
-| \`--timeout <DUR>\` | \`4s\` | Escalation budget (\`>= 100ms\`, e.g. \`500ms\`, \`10s\`) |
+| \`--timeout <DUR>\` | \`4s\` | Escalation budget (\`100ms..24h\`, e.g. \`500ms\`, \`10s\`, \`1m\`) |
 | \`-t\`, \`--tree\` | Off | Recursively terminate \`ppid\` descendants with rescan between stages and parent-first \`SIGKILL\` |
 | \`-f\`, \`--full\` | Off | Match bare text targets against full \`cmdline\` |
 | \`-y\`, \`--yes\` | Off | Skip confirmation when a name/cmd/regex target matches >1 processes (1 match runs immediately; required for >1 matches in non-TTY / \`--json\`) |
@@ -417,7 +417,7 @@ When \`hidden_ports\` is non-empty (for example \`{"port": 80, "proto": "tcp", "
 | --- | --- |
 | \`0\` | Success, user canceled TTY prompt, \`--dry-run\` succeeded, \`list\` without target, or partial multi-target match (with warning on stderr) |
 | \`1\` | No matching targets found |
-| \`2\` | Invalid CLI arguments, conflicting flags, invalid PID/port/regex/signal, or \`--timeout < 100ms\` |
+| \`2\` | Invalid CLI arguments, conflicting flags, invalid PID/port/regex/signal, or \`--timeout\` outside \`100ms..24h\` |
 | \`3\` | Partial or full failure: \`EPERM\`, hidden Linux port requiring \`sudo\`, all targets blocked by guardrails, zombie process, or process survived \`SIGKILL\` |
 | \`4\` | Confirmation required in non-TTY mode or with \`--json\` (name/cmd/regex target matched >1 processes without \`--yes\`) |
 | \`130\` | Interrupted by user (\`Ctrl-C\` / \`SIGINT\`) |
