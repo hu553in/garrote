@@ -1,0 +1,255 @@
+namespace garrote;
+
+pub const VERSION: str = "0.1.0"
+pub const DEFAULT_TIMEOUT_MS: u64 = 4000u64
+pub const MIN_TIMEOUT_MS: u64 = 100u64
+pub const SIGKILL_WAIT_MS: u64 = 1000u64
+pub const MAX_PID: i64 = 2147483647i64
+pub const MIN_PID: i64 = 2i64
+
+@derive(Copy, std.Eq, std.Show)
+pub enum ProcState {
+    Alive,
+    Zombie,
+    Stopped,
+    Other,
+}
+
+pub fn ProcState.as_str(s: ProcState) -> str {
+    match s {
+        ProcState.Alive => "alive",
+        ProcState.Zombie => "zombie",
+        ProcState.Stopped => "stopped",
+        ProcState.Other => "other",
+    }
+}
+
+@derive(std.Eq, std.Show)
+pub struct ProcessInfo {
+    pub pid: i32
+    pub ppid: i32
+    pub uid: u32
+    pub start_token: u64
+    pub state: ProcState
+    pub name: str
+    pub cmdline: str
+    pub rss_bytes: u64
+    pub sig_ign_mask: u64
+}
+
+@derive(Copy, std.Eq, std.Ord, std.Hash, std.Show)
+pub enum Proto {
+    Tcp,
+    Udp,
+}
+
+pub fn Proto.as_str(p: Proto) -> str {
+    match p {
+        Proto.Tcp => "tcp",
+        Proto.Udp => "udp",
+    }
+}
+
+pub fn format_port(proto: Proto, port: u16) -> str {
+    let p = proto.as_str()
+    "$p:$port"
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub struct PortBinding {
+    pub pid: i32
+    pub owner_uid: u32
+    pub proto: Proto
+    pub local_port: u16
+    pub listening: bool
+}
+
+pub struct Snapshot {
+    pub procs: Vec<ProcessInfo>
+    pub ports: Vec<PortBinding>
+    pub inaccessible_count: u32
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum SignalOutcome {
+    Sent,
+    AlreadyExited,
+    PermissionDenied,
+    Failed(i32),
+}
+
+@derive(Copy, std.Eq, std.Ord, std.Hash, std.Show)
+pub struct ProcKey {
+    pub pid: i32
+    pub start_token: u64
+}
+
+@derive(std.Eq, std.Show)
+pub enum Target {
+    Port(u16),
+    Tcp(u16),
+    Pid(i32),
+    Name(str),
+    Cmd(str),
+    Regex(str),
+}
+
+@derive(std.Eq, std.Show)
+pub struct TargetSpec {
+    pub raw: str
+    pub target: Target
+}
+
+@derive(std.Eq, std.Show)
+pub enum KillPolicy {
+    Bleed(u64),
+    Force,
+    SingleSignal { sig_num: i32, sig_name: str },
+}
+
+@derive(std.Eq, std.Show)
+pub struct KillOpts {
+    pub policy: KillPolicy
+    pub tree: bool
+    pub full: bool
+    pub yes: bool
+    pub interactive: bool
+    pub dry_run: bool
+    pub json: bool
+    pub quiet: bool
+    pub targets: Vec<TargetSpec>
+}
+
+@derive(std.Eq, std.Show)
+pub struct ListOpts {
+    pub ports_only: bool
+    pub tree: bool
+    pub full: bool
+    pub json: bool
+    pub targets: Vec<TargetSpec>
+}
+
+@derive(std.Eq, std.Show)
+pub enum Command {
+    Help,
+    Version,
+    EmptyArgs,
+    List(ListOpts),
+    Kill(KillOpts),
+}
+
+@derive(std.Eq, std.Show)
+pub struct CliError {
+    pub message: str
+    pub json: bool
+}
+
+pub struct Candidate {
+    pub proc: ProcessInfo
+    pub ports: Vec<str>
+    pub explicit_pid: bool
+}
+
+pub struct ResolvedPlan {
+    pub candidates: Vec<Candidate>
+    pub skipped: Vec<SkippedJson>
+    pub blocked_results: Vec<KillResultJson>
+    pub unmatched: Vec<str>
+    pub hidden_ports: Vec<HiddenPortJson>
+    pub inaccessible_count: u32
+    pub needs_confirmation: bool
+    pub matched_any_before_filter: bool
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct KillResultJson {
+    pub pid: i32
+    pub ppid: i32
+    pub name: str
+    pub cmdline: str
+    pub ports: Vec<str>
+    pub outcome: str
+    pub final_signal: Option<str>
+    pub stages: Vec<str>
+    pub elapsed_ms: u64
+    pub error: Option<str>
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct SkippedJson {
+    pub pid: i32
+    pub name: str
+    pub reason: str
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct HiddenPortJson {
+    pub port: u16
+    pub proto: str
+    pub owner_uid: u32
+    pub hint: str
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct KillReportJson {
+    pub version: u32
+    pub command: str
+    pub status: str
+    pub dry_run: bool
+    pub results: Vec<KillResultJson>
+    pub skipped: Vec<SkippedJson>
+    pub unmatched: Vec<str>
+    pub hidden_ports: Vec<HiddenPortJson>
+    pub inaccessible_count: u32
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ListProcessJson {
+    pub pid: i32
+    pub ppid: i32
+    pub uid: u32
+    pub name: str
+    pub cmdline: str
+    pub state: str
+    pub rss_bytes: u64
+    pub ports: Vec<str>
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ListReportJson {
+    pub version: u32
+    pub command: str
+    pub status: str
+    pub processes: Vec<ListProcessJson>
+    pub unmatched: Vec<str>
+    pub hidden_ports: Vec<HiddenPortJson>
+    pub inaccessible_count: u32
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ErrorReportJson {
+    pub version: u32
+    pub command: str
+    pub status: str
+    pub error: str
+}
+
+pub fn make_no_signal_result(
+    proc: ProcessInfo,
+    ports: Vec<str>,
+    outcome: str,
+    error: Option<str>,
+) -> KillResultJson {
+    KillResultJson {
+        pid: proc.pid,
+        ppid: proc.ppid,
+        name: proc.name.clone(),
+        cmdline: proc.cmdline.clone(),
+        ports: ports.clone(),
+        outcome: outcome.clone(),
+        final_signal: .None,
+        stages: [],
+        elapsed_ms: 0u64,
+        error: error.clone(),
+    }
+}

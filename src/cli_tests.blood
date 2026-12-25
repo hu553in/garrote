@@ -1,0 +1,200 @@
+namespace garrote;
+
+priv fn expect_err(args: Vec<str>) -> CliError {
+    try {
+        let _ = parse_args(args)?
+        CliError { message: "UNEXPECTED_OK", json: false }
+    } catch {
+        CliError { message, json } => CliError { message: message, json: json },
+    }
+}
+
+test "cli empty, help, version" {
+    assert parse_args([])? == Command.EmptyArgs
+    assert parse_args(["--help"])? == Command.Help
+    assert parse_args(["-h"])? == Command.Help
+    assert parse_args(["--version"])? == Command.Version
+    assert parse_args(["-V"])? == Command.Version
+}
+
+test "cli list disambiguation and double-dash escape" {
+    let c1 = parse_args(["list", "--ports", "--json"])?
+    assert c1 is .List(ListOpts { ports_only: true, json: true, .. })
+
+    let c2 = parse_args(["--json", "list", ":3000"])?
+    if c2 is .List(opts) {
+        assert opts.json
+        assert opts.targets.len() == 1u64
+        assert opts.targets[0u64].target == Target.Port(3000u16)
+    } else {
+        assert false
+    }
+
+    let c3 = parse_args(["--", "list"])?
+    if c3 is .Kill(opts) {
+        assert opts.targets.len() == 1u64
+        assert opts.targets[0u64].target == Target.Name("list")
+    } else {
+        assert false
+    }
+
+    let c4 = parse_args(["-9", "list"])?
+    if c4 is .Kill(opts) {
+        assert opts.policy == KillPolicy.Force
+        assert opts.targets[0u64].target == Target.Name("list")
+    } else {
+        assert false
+    }
+
+    let c5 = parse_args(["name:list"])?
+    if c5 is .Kill(opts) {
+        assert opts.targets[0u64].target == Target.Name("list")
+    } else {
+        assert false
+    }
+}
+
+test "cli targets explicit and short forms" {
+    let cmd = parse_args([":3000", "tcp:8080", "port:443", "12345", "pid:99", "node", "cmd:vite", "re:^api", "/worker.*/"])?
+    if cmd is .Kill(opts) {
+        assert opts.targets.len() == 9u64
+        assert opts.targets[0u64].target == Target.Port(3000u16)
+        assert opts.targets[0u64].raw == ":3000"
+        assert opts.targets[1u64].target == Target.Tcp(8080u16)
+        assert opts.targets[2u64].target == Target.Port(443u16)
+        assert opts.targets[3u64].target == Target.Pid(12345)
+        assert opts.targets[4u64].target == Target.Pid(99)
+        assert opts.targets[5u64].target == Target.Name("node")
+        assert opts.targets[6u64].target == Target.Cmd("vite")
+        assert opts.targets[7u64].target == Target.Regex("^api")
+        assert opts.targets[8u64].target == Target.Regex("worker.*")
+    } else {
+        assert false
+    }
+
+    let full_cmd = parse_args(["vite", "--full"])?
+    if full_cmd is .Kill(opts) {
+        assert opts.full
+        assert opts.targets[0u64].target == Target.Cmd("vite")
+    } else {
+        assert false
+    }
+}
+
+test "cli signals OS-aware and numeric bounds" {
+    let c1 = parse_args(["-s", "usr1", ":3000"])?
+    if c1 is .Kill(opts) {
+        assert opts.policy == KillPolicy.SingleSignal {
+            sig_num: std.sys.Signal.number(.Usr1),
+            sig_name: "SIGUSR1",
+        }
+    } else {
+        assert false
+    }
+
+    let c2 = parse_args(["--signal=SIGTERM", ":3000"])?
+    if c2 is .Kill(opts) {
+        assert opts.policy == KillPolicy.SingleSignal {
+            sig_num: std.sys.Signal.number(.Term),
+            sig_name: "SIGTERM",
+        }
+    } else {
+        assert false
+    }
+
+    let c3 = parse_args(["-s", "9", ":3000"])?
+    if c3 is .Kill(opts) {
+        assert opts.policy == KillPolicy.SingleSignal {
+            sig_num: 9,
+            sig_name: "SIGKILL",
+        }
+    } else {
+        assert false
+    }
+
+    assert expect_err(["-s", "0", ":3000"]).message != "UNEXPECTED_OK"
+    assert expect_err(["-s", "32", ":3000"]).message != "UNEXPECTED_OK"
+    assert expect_err(["-s", "-1", ":3000"]).message != "UNEXPECTED_OK"
+    assert expect_err(["-s", "BOGUS", ":3000"]).message != "UNEXPECTED_OK"
+}
+
+test "cli timeout parsing and bounds" {
+    let c1 = parse_args(["--timeout", "500ms", ":3000"])?
+    assert c1 is .Kill(KillOpts { policy: KillPolicy.Bleed(500u64), .. })
+
+    let c2 = parse_args(["--timeout=1.5s", ":3000"])?
+    assert c2 is .Kill(KillOpts { policy: KillPolicy.Bleed(1500u64), .. })
+
+    let c3 = parse_args(["--timeout", "100ms", ":3000"])?
+    assert c3 is .Kill(KillOpts { policy: KillPolicy.Bleed(100u64), .. })
+
+    assert expect_err(["--timeout", "99ms", ":3000"]).message != "UNEXPECTED_OK"
+    assert expect_err(["--timeout", "0s", ":3000"]).message != "UNEXPECTED_OK"
+    assert expect_err(["--timeout", "4", ":3000"]).message != "UNEXPECTED_OK"
+}
+
+test "cli conflicts, unsupported v0.1 flags, invalid pid/port/regex, json error flag" {
+    assert expect_err(["-9", "-s", "TERM", ":3000"]).message != "UNEXPECTED_OK"
+    assert expect_err(["--force", "--signal", "HUP", ":3000"]).message != "UNEXPECTED_OK"
+    assert expect_err(["--bleed", "-9", ":3000"]).message != "UNEXPECTED_OK"
+    assert expect_err(["--bleed", "-s", "TERM", ":3000"]).message != "UNEXPECTED_OK"
+    assert expect_err(["--timeout", "1s", "-s", "TERM", ":3000"]).message != "UNEXPECTED_OK"
+    assert expect_err(["-y", "-i", ":3000"]).message != "UNEXPECTED_OK"
+    assert expect_err(["--json", "-i", ":3000"]).message != "UNEXPECTED_OK"
+    assert expect_err(["--json", "-q", ":3000"]).message != "UNEXPECTED_OK"
+    assert expect_err(["--all-states", ":3000"]).message != "UNEXPECTED_OK"
+    assert expect_err(["udp:5353"]).message != "UNEXPECTED_OK"
+    assert expect_err(["list", "-9"]).message != "UNEXPECTED_OK"
+    assert expect_err(["--ports", ":3000"]).message != "UNEXPECTED_OK"
+
+    assert expect_err(["0"]).message != "UNEXPECTED_OK"
+    assert expect_err(["1"]).message != "UNEXPECTED_OK"
+    assert expect_err(["pid:0"]).message != "UNEXPECTED_OK"
+    assert expect_err(["pid:1"]).message != "UNEXPECTED_OK"
+    assert expect_err(["pid:-1"]).message != "UNEXPECTED_OK"
+    assert expect_err(["2147483648"]).message != "UNEXPECTED_OK"
+    assert expect_err(["99999999999999"]).message != "UNEXPECTED_OK"
+    assert expect_err([":0"]).message != "UNEXPECTED_OK"
+    assert expect_err([":65536"]).message != "UNEXPECTED_OK"
+    assert expect_err(["port:99999"]).message != "UNEXPECTED_OK"
+    assert expect_err(["/[unclosed/"]).message != "UNEXPECTED_OK"
+    assert expect_err(["re:[unclosed"]).message != "UNEXPECTED_OK"
+
+    let json_err = expect_err(["--badflag", "--json"])
+    assert json_err.message != "UNEXPECTED_OK"
+    assert json_err.json
+}
+
+test "json v1 encoding of Option<str> null and Some" {
+    let r = KillReportJson {
+        version: 1u32,
+        command: "kill",
+        status: "ok",
+        dry_run: false,
+        results: [
+            KillResultJson {
+                pid: 4182,
+                ppid: 4100,
+                name: "node",
+                cmdline: "node server.js",
+                ports: ["tcp:3000"],
+                outcome: "killed",
+                final_signal: .Some("SIGTERM"),
+                stages: ["SIGINT", "SIGTERM"],
+                elapsed_ms: 1540u64,
+                error: .None,
+            }
+        ],
+        skipped: [],
+        unmatched: [":8080"],
+        hidden_ports: [],
+        inaccessible_count: 2u32,
+    }
+    let encoded = std.json.encode(r)
+    assert std.text.contains(encoded, r#""version":1"#)
+    assert std.text.contains(encoded, r#""command":"kill""#)
+    assert std.text.contains(encoded, r#""status":"ok""#)
+    assert std.text.contains(encoded, r#""ports":["tcp:3000"]"#)
+    assert std.text.contains(encoded, r#""final_signal":"SIGTERM""#)
+    assert std.text.contains(encoded, r#""error":null"#)
+}
