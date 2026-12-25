@@ -1,0 +1,180 @@
+namespace garrote;
+
+@repr(C)
+@derive(Copy)
+priv struct MacProcC {
+    pid: i32
+    ppid: i32
+    uid: u32
+    state: u32
+    start_token: u64
+    rss_bytes: u64
+    name_len: u64
+    cmd_len: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct MacPortC {
+    pid: i32
+    owner_uid: u32
+    proto: u32
+    local_port: u16
+    listening: u8
+    _pad: u8
+}
+
+extern service MacosProcFfi {
+    @target(os: "macos") fn garrote_macos_snapshot(scan_all_ports: i32, all_states: i32) -> u64 = "garrote_macos_snapshot";
+    @target(os: "macos") fn garrote_macos_ports_for_pids(pids: [i32], all_states: i32) -> u64 = "garrote_macos_ports_for_pids";
+    @target(os: "macos") fn garrote_macos_proc_count(handle: u64) -> u64 = "garrote_macos_proc_count";
+    @target(os: "macos") fn garrote_macos_proc_at(handle: u64, idx: u64, mut out: MacProcC) -> i32 = "garrote_macos_proc_at";
+    @target(os: "macos") fn garrote_macos_proc_name(handle: u64, idx: u64, mut dst: [u8]) -> u64 = "garrote_macos_proc_name";
+    @target(os: "macos") fn garrote_macos_proc_cmd(handle: u64, idx: u64, mut dst: [u8]) -> u64 = "garrote_macos_proc_cmd";
+    @target(os: "macos") fn garrote_macos_port_count(handle: u64) -> u64 = "garrote_macos_port_count";
+    @target(os: "macos") fn garrote_macos_port_at(handle: u64, idx: u64, mut out: MacPortC) -> i32 = "garrote_macos_port_at";
+    @target(os: "macos") fn garrote_macos_inaccessible_count(handle: u64) -> u32 = "garrote_macos_inaccessible_count";
+    @target(os: "macos") fn garrote_macos_free_snapshot(handle: u64) = "garrote_macos_free_snapshot";
+    @target(os: "macos") fn garrote_macos_get_start_token(pid: i32, mut out_token: u64) -> i32 = "garrote_macos_get_start_token";
+}
+
+priv fn decode_mac_state(raw: u32) -> ProcState {
+    if raw == 0u32 {
+        return .Alive
+    }
+    if raw == 1u32 {
+        return .Zombie
+    }
+    if raw == 2u32 {
+        return .Stopped
+    }
+    .Other
+}
+
+priv fn decode_mac_proto(raw: u32) -> Proto {
+    if raw == 1u32 {
+        return .Udp
+    }
+    .Tcp
+}
+
+priv fn read_mac_ports(handle: u64) -> Vec<PortBinding> needs { MacosProcFfi } {
+    if std.os.target() is .MacOs {
+        let port_count = MacosProcFfi.garrote_macos_port_count(handle)
+        let ports: Vec<PortBinding> = Vec.with_capacity(port_count)
+        let row = MacPortC {
+            pid: 0,
+            owner_uid: 0u32,
+            proto: 0u32,
+            local_port: 0u16,
+            listening: 0u8,
+            _pad: 0u8,
+        }
+        for i in 0u64..port_count {
+            if MacosProcFfi.garrote_macos_port_at(handle, i, mut row) != 0 {
+                ports.push(PortBinding {
+                    pid: row.pid,
+                    owner_uid: row.owner_uid,
+                    proto: decode_mac_proto(row.proto),
+                    local_port: row.local_port,
+                    listening: row.listening != 0u8,
+                })
+            }
+        }
+        return ports
+    }
+    []
+}
+
+priv fn macos_snapshot(scan_all_ports: bool, all_states: bool) -> Snapshot needs { MacosProcFfi } {
+    if std.os.target() is .MacOs {
+        let scan_flag: i32 = if scan_all_ports { 1 } else { 0 }
+        let states_flag: i32 = if all_states { 1 } else { 0 }
+        let handle = MacosProcFfi.garrote_macos_snapshot(scan_flag, states_flag)
+        if handle == 0u64 {
+            return Snapshot { procs: [], ports: [], inaccessible_count: 0u32 }
+        }
+        defer MacosProcFfi.garrote_macos_free_snapshot(handle)
+
+        let proc_count = MacosProcFfi.garrote_macos_proc_count(handle)
+        let procs: Vec<ProcessInfo> = Vec.with_capacity(proc_count)
+        let scratch = std.bytes.Bytes.with_capacity(1024u64)
+        let meta = MacProcC {
+            pid: 0,
+            ppid: 0,
+            uid: 0u32,
+            state: 0u32,
+            start_token: 0u64,
+            rss_bytes: 0u64,
+            name_len: 0u64,
+            cmd_len: 0u64,
+        }
+        for i in 0u64..proc_count {
+            if MacosProcFfi.garrote_macos_proc_at(handle, i, mut meta) == 0 {
+                continue
+            }
+            let name: str = if meta.name_len == 0u64 {
+                ""
+            } else {
+                scratch.resize(meta.name_len, 0u8)
+                let dst = scratch.slice_mut(0u64, meta.name_len)
+                let got = MacosProcFfi.garrote_macos_proc_name(handle, i, mut dst)
+                std.text.from_utf8_lossy(scratch.view_range(0u64, got))
+            }
+            let cmdline: str = if meta.cmd_len == 0u64 {
+                ""
+            } else {
+                scratch.resize(meta.cmd_len, 0u8)
+                let dst = scratch.slice_mut(0u64, meta.cmd_len)
+                let got = MacosProcFfi.garrote_macos_proc_cmd(handle, i, mut dst)
+                std.text.from_utf8_lossy(scratch.view_range(0u64, got))
+            }
+            procs.push(ProcessInfo {
+                pid: meta.pid,
+                ppid: meta.ppid,
+                uid: meta.uid,
+                start_token: meta.start_token,
+                state: decode_mac_state(meta.state),
+                name: name,
+                cmdline: cmdline,
+                rss_bytes: meta.rss_bytes,
+                sig_ign_mask: 0u64,
+            })
+        }
+        let ports = read_mac_ports(handle)
+        let inaccessible = MacosProcFfi.garrote_macos_inaccessible_count(handle)
+        return Snapshot {
+            procs: procs,
+            ports: ports,
+            inaccessible_count: inaccessible,
+        }
+    }
+    Snapshot { procs: [], ports: [], inaccessible_count: 0u32 }
+}
+
+pub fn macos_ports_for_pids(pids: [i32], all_states: bool) -> Vec<PortBinding> needs { MacosProcFfi } {
+    if std.os.target() is .MacOs {
+        if pids.len() == 0u64 {
+            return []
+        }
+        let states_flag: i32 = if all_states { 1 } else { 0 }
+        let handle = MacosProcFfi.garrote_macos_ports_for_pids(pids, states_flag)
+        if handle == 0u64 {
+            return []
+        }
+        defer MacosProcFfi.garrote_macos_free_snapshot(handle)
+        return read_mac_ports(handle)
+    }
+    []
+}
+
+pub fn macos_get_start_token(pid: i32) -> Option<u64> needs { MacosProcFfi } {
+    if std.os.target() is .MacOs {
+        let tok: u64 = 0u64
+        if MacosProcFfi.garrote_macos_get_start_token(pid, mut tok) != 0 {
+            return .Some(tok)
+        }
+        return .None
+    }
+    .None
+}

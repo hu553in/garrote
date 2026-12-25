@@ -1,0 +1,514 @@
+namespace garrote;
+
+@derive(std.Eq, std.Show)
+pub struct ProcStatParsed {
+    pub pid: i32
+    pub comm: str
+    pub state: ProcState
+    pub ppid: i32
+    pub start_token: u64
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub struct ProcStatusParsed {
+    pub uid: u32
+    pub rss_bytes: u64
+    pub sig_ign_mask: u64
+    pub has_vm_size: bool
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub struct NetSocketEntry {
+    pub local_port: u16
+    pub listening: bool
+    pub owner_uid: u32
+    pub inode: u64
+    pub proto: Proto
+}
+
+pub fn parse_hex_u64(raw: str) -> Option<u64> {
+    let s = std.text.trim(raw)
+    if s.len() == 0u64 || s.len() > 16u64 {
+        return .None
+    }
+    let acc: u64 = 0u64
+    for i in 0u64..s.len() {
+        let b = std.text.byte(s, i)
+        let digit: u64 = if b >= 48u8 && b <= 57u8 {
+            (b - 48u8).to_u64()
+        } else if b >= 65u8 && b <= 70u8 {
+            (b - 65u8 + 10u8).to_u64()
+        } else if b >= 97u8 && b <= 102u8 {
+            (b - 97u8 + 10u8).to_u64()
+        } else {
+            return .None
+        }
+        acc = (acc << 4u64) | digit
+    }
+    .Some(acc)
+}
+
+pub fn parse_proc_stat(raw: [u8]) -> Option<ProcStatParsed> {
+    let text = std.text.from_utf8_lossy(raw)
+    let first_open = try {
+        std.text.find(text, "(")?
+    } catch {
+        std.NotFound {} => return .None,
+    }
+    let last_close = try {
+        std.text.rfind(text, ")")?
+    } catch {
+        std.NotFound {} => return .None,
+    }
+    if last_close <= first_open {
+        return .None
+    }
+    let pid_text = std.text.trim(text[..first_open])
+    let pid_i64 = try {
+        std.text.parse_i64(pid_text)?
+    } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow {} => return .None,
+    }
+    if pid_i64 < 1i64 || pid_i64 > MAX_PID {
+        return .None
+    }
+    let comm = text[first_open + 1u64..last_close].clone()
+    let rest = std.text.trim(text[last_close + 1u64..])
+    let fields = std.text.split_whitespace(rest)
+    if fields.len() <= 19u64 {
+        return .None
+    }
+    let state_str = fields[0u64]
+    let state: ProcState = if state_str == "Z" {
+        .Zombie
+    } else if state_str == "T" || state_str == "t" {
+        .Stopped
+    } else if state_str == "R" || state_str == "S" || state_str == "D" || state_str == "I" || state_str == "W" {
+        .Alive
+    } else {
+        .Other
+    }
+    let ppid_i64 = try {
+        std.text.parse_i64(fields[1u64])?
+    } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow {} => return .None,
+    }
+    if ppid_i64 < 0i64 || ppid_i64 > MAX_PID {
+        return .None
+    }
+    let start_token = try {
+        std.text.parse_u64(fields[19u64])?
+    } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow {} => return .None,
+    }
+    .Some(ProcStatParsed {
+        pid: pid_i64.to_i32(),
+        comm: comm,
+        state: state,
+        ppid: ppid_i64.to_i32(),
+        start_token: start_token,
+    })
+}
+
+pub fn parse_proc_cmdline(raw: [u8]) -> str {
+    let end = raw.len()
+    while end > 0u64 && raw[end - 1u64] == 0u8 {
+        end = end - 1u64
+    }
+    if end == 0u64 {
+        return ""
+    }
+    let buf = std.bytes.Bytes.with_capacity(end)
+    for i in 0u64..end {
+        let b = raw[i]
+        if b == 0u8 {
+            buf.push_byte(32u8)
+        } else {
+            buf.push_byte(b)
+        }
+    }
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+pub fn parse_proc_status(raw: [u8]) -> ProcStatusParsed {
+    let text = std.text.from_utf8_lossy(raw)
+    let uid: u32 = 0u32
+    let rss_bytes: u64 = 0u64
+    let sig_ign_mask: u64 = 0u64
+    let has_vm_size = false
+
+    let lines = std.text.split(text, "\n")
+    for line in lines {
+        if std.text.starts_with(line, "Uid:") {
+            let fields = std.text.split_whitespace(line[4u64..])
+            if fields.len() > 0u64 {
+                let parsed = try {
+                    std.text.parse_u64(fields[0u64])?
+                } catch {
+                    std.Malformed { .. } => 0u64,
+                    std.Overflow {} => 0u64,
+                }
+                if parsed <= 4294967295u64 {
+                    uid = parsed.to_u32()
+                }
+            }
+        } else if std.text.starts_with(line, "VmRSS:") {
+            let fields = std.text.split_whitespace(line[6u64..])
+            if fields.len() > 0u64 {
+                let kb = try {
+                    std.text.parse_u64(fields[0u64])?
+                } catch {
+                    std.Malformed { .. } => 0u64,
+                    std.Overflow {} => 0u64,
+                }
+                if kb <= 18014398509481983u64 {
+                    rss_bytes = kb * 1024u64
+                }
+            }
+        } else if std.text.starts_with(line, "VmSize:") {
+            has_vm_size = true
+        } else if std.text.starts_with(line, "SigIgn:") {
+            let val = std.text.trim(line[7u64..])
+            if parse_hex_u64(val) is .Some(mask) {
+                sig_ign_mask = mask
+            }
+        }
+    }
+    ProcStatusParsed {
+        uid: uid,
+        rss_bytes: rss_bytes,
+        sig_ign_mask: sig_ign_mask,
+        has_vm_size: has_vm_size,
+    }
+}
+
+pub fn is_linux_kernel_thread(pid: i32, ppid: i32, state: ProcState, has_vm_size: bool) -> bool {
+    if state == ProcState.Zombie {
+        return false
+    }
+    if pid == 2 || ppid == 2 {
+        return true
+    }
+    !has_vm_size
+}
+
+pub fn parse_proc_net_tcp(raw: [u8], all_states: bool) -> Vec<NetSocketEntry> {
+    let text = std.text.from_utf8_lossy(raw)
+    let out: Vec<NetSocketEntry> = []
+    let lines = std.text.split(text, "\n")
+    for line in lines {
+        let trimmed = std.text.trim(line)
+        if trimmed.len() == 0u64 {
+            continue
+        }
+        let fields = std.text.split_whitespace(trimmed)
+        if fields.len() < 10u64 {
+            continue
+        }
+        if !std.text.ends_with(fields[0u64], ":") {
+            continue
+        }
+        let local_addr = fields[1u64]
+        let addr_pair = try {
+            std.text.rsplit_once(local_addr, ":")?
+        } catch {
+            std.NotFound {} => continue,
+        }
+        let port_u64 = match parse_hex_u64(addr_pair.after) {
+            .Some(v) => v,
+            .None => continue,
+        }
+        if port_u64 == 0u64 || port_u64 > 65535u64 {
+            continue
+        }
+        let st_upper = std.text.ascii_upper_str(fields[3u64])
+        let listening = st_upper == "0A"
+        if !listening && !(all_states && (st_upper == "01" || st_upper == "08")) {
+            continue
+        }
+        let uid_u64 = try {
+            std.text.parse_u64(fields[7u64])?
+        } catch {
+            std.Malformed { .. } => continue,
+            std.Overflow {} => continue,
+        }
+        let inode = try {
+            std.text.parse_u64(fields[9u64])?
+        } catch {
+            std.Malformed { .. } => continue,
+            std.Overflow {} => continue,
+        }
+        if inode == 0u64 {
+            continue
+        }
+        let uid_u32: u32 = if uid_u64 <= 4294967295u64 { uid_u64.to_u32() } else { 0u32 }
+        out.push(NetSocketEntry {
+            local_port: port_u64.to_u16(),
+            listening: listening,
+            owner_uid: uid_u32,
+            inode: inode,
+            proto: .Tcp,
+        })
+    }
+    out
+}
+
+pub fn parse_socket_link_inode(target: str) -> Option<u64> {
+    let rest = try {
+        std.text.strip_prefix(target, "socket:[")?
+    } catch {
+        std.NotFound {} => return .None,
+    }
+    let num_str = try {
+        std.text.strip_suffix(rest, "]")?
+    } catch {
+        std.NotFound {} => return .None,
+    }
+    let val = try {
+        std.text.parse_u64(num_str)?
+    } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow {} => return .None,
+    }
+    .Some(val)
+}
+
+pub fn deduplicate_ports(ports: Vec<PortBinding>) -> Vec<PortBinding> {
+    let out: Vec<PortBinding> = []
+    for p in ports {
+        let found = for existing in mut out {
+            if existing.pid == p.pid && existing.proto == p.proto && existing.local_port == p.local_port {
+                if p.listening {
+                    existing.listening = true
+                }
+                break true
+            }
+        } else {
+            false
+        }
+        if !found {
+            out.push(p)
+        }
+    }
+    out
+}
+
+priv fn read_proc_file(path: str, mut scratch: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
+    scratch.clear()
+    try {
+        std.sys.Fs.read_into(path, mut scratch)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn is_ascii_digits(s: str) -> bool {
+    if s.len() == 0u64 {
+        return false
+    }
+    for i in 0u64..s.len() {
+        let b = std.text.byte(s, i)
+        if b < 48u8 || b > 57u8 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn load_linux_net_sockets(all_states: bool, mut scratch: std.bytes.Bytes) -> Vec<NetSocketEntry> needs { std.sys.Fs } {
+    let all: Vec<NetSocketEntry> = []
+    if read_proc_file("/proc/net/tcp", mut scratch) {
+        let tcp4 = parse_proc_net_tcp(scratch.view_of(), all_states)
+        for e in tcp4 {
+            all.push(e)
+        }
+    }
+    if read_proc_file("/proc/net/tcp6", mut scratch) {
+        let tcp6 = parse_proc_net_tcp(scratch.view_of(), all_states)
+        for e in tcp6 {
+            all.push(e)
+        }
+    }
+    all
+}
+
+priv fn build_inode_index(entries: Vec<NetSocketEntry>) -> Map<u64, Vec<NetSocketEntry>> {
+    let by_inode: Map<u64, Vec<NetSocketEntry>> = Map.new()
+    for e in entries {
+        let list = by_inode.lookup(e.inode) ?? []
+        list.push(e)
+        by_inode.insert(e.inode, move list)
+    }
+    by_inode
+}
+
+priv fn scan_linux_pid_fds(
+    pid: i32,
+    by_inode: Map<u64, Vec<NetSocketEntry>>,
+    mut out: Vec<PortBinding>,
+    mut matched_inodes: Set<u64>,
+    mut inaccessible: u32,
+) needs { std.sys.Fs } {
+    let fd_dir = "/proc/$pid/fd"
+    let entries_opt: Option<Vec<std.sys.DirEntry>> = try {
+        .Some(std.sys.Fs.list(fd_dir)?)
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .Denied {
+                inaccessible = inaccessible + 1u32
+            }
+            .None
+        },
+    }
+    let .Some(entries) = entries_opt else { return }
+    for entry in entries {
+        let link_path = "$fd_dir/${entry.name}"
+        let link_opt: Option<str> = try {
+            .Some(std.sys.Fs.read_link(link_path)?)
+        } catch {
+            std.sys.IoError { .. } => .None,
+        }
+        let .Some(target) = link_opt else { continue }
+        let .Some(inode) = parse_socket_link_inode(target) else { continue }
+        let sock_opt = by_inode.get_view(inode)
+        if sock_opt is .Some(socks) {
+            let _ = matched_inodes.insert(inode)
+            for s in socks.view_of() {
+                out.push(PortBinding {
+                    pid: pid,
+                    owner_uid: s.owner_uid,
+                    proto: s.proto,
+                    local_port: s.local_port,
+                    listening: s.listening,
+                })
+            }
+        }
+    }
+}
+
+priv fn linux_snapshot(scan_all_ports: bool, all_states: bool) -> Snapshot needs { std.sys.Fs } {
+    let entries_opt: Option<Vec<std.sys.DirEntry>> = try {
+        .Some(std.sys.Fs.list("/proc")?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let .Some(entries) = entries_opt else {
+        return Snapshot { procs: [], ports: [], inaccessible_count: 0u32 }
+    }
+    let scratch = std.bytes.Bytes.with_capacity(4096u64)
+    let procs: Vec<ProcessInfo> = []
+    let inaccessible: u32 = 0u32
+
+    for entry in entries {
+        if !is_ascii_digits(entry.name) {
+            continue
+        }
+        let pid_i64 = try {
+            std.text.parse_i64(entry.name)?
+        } catch {
+            std.Malformed { .. } => continue,
+            std.Overflow {} => continue,
+        }
+        if pid_i64 < 1i64 || pid_i64 > MAX_PID {
+            continue
+        }
+        let pid = pid_i64.to_i32()
+        if !read_proc_file("/proc/$pid/stat", mut scratch) {
+            continue
+        }
+        let .Some(stat) = parse_proc_stat(scratch.view_of()) else { continue }
+        let status = if read_proc_file("/proc/$pid/status", mut scratch) {
+            parse_proc_status(scratch.view_of())
+        } else {
+            ProcStatusParsed { uid: 0u32, rss_bytes: 0u64, sig_ign_mask: 0u64, has_vm_size: false }
+        }
+        if is_linux_kernel_thread(pid, stat.ppid, stat.state, status.has_vm_size) {
+            continue
+        }
+        let cmdline = if read_proc_file("/proc/$pid/cmdline", mut scratch) {
+            parse_proc_cmdline(scratch.view_of())
+        } else {
+            ""
+        }
+        procs.push(ProcessInfo {
+            pid: pid,
+            ppid: stat.ppid,
+            uid: status.uid,
+            start_token: stat.start_token,
+            state: stat.state,
+            name: stat.comm,
+            cmdline: cmdline,
+            rss_bytes: status.rss_bytes,
+            sig_ign_mask: status.sig_ign_mask,
+        })
+    }
+
+    let raw_ports: Vec<PortBinding> = []
+    if scan_all_ports {
+        let net_entries = load_linux_net_sockets(all_states, mut scratch)
+        let by_inode = build_inode_index(net_entries)
+        let matched_inodes: Set<u64> = Set.new()
+        for p in procs {
+            scan_linux_pid_fds(p.pid, by_inode, mut raw_ports, mut matched_inodes, mut inaccessible)
+        }
+        for s in net_entries {
+            if !matched_inodes.contains(s.inode) {
+                raw_ports.push(PortBinding {
+                    pid: 0,
+                    owner_uid: s.owner_uid,
+                    proto: s.proto,
+                    local_port: s.local_port,
+                    listening: s.listening,
+                })
+            }
+        }
+    }
+
+    Snapshot {
+        procs: procs,
+        ports: deduplicate_ports(raw_ports),
+        inaccessible_count: inaccessible,
+    }
+}
+
+pub fn linux_ports_for_pids(pids: [i32], all_states: bool) -> Vec<PortBinding> needs { std.sys.Fs } {
+    if pids.len() == 0u64 {
+        return []
+    }
+    let scratch = std.bytes.Bytes.with_capacity(4096u64)
+    let net_entries = load_linux_net_sockets(all_states, mut scratch)
+    let by_inode = build_inode_index(net_entries)
+    let matched_inodes: Set<u64> = Set.new()
+    let raw_ports: Vec<PortBinding> = []
+    let inaccessible: u32 = 0u32
+    for pid in pids {
+        if pid > 0 {
+            scan_linux_pid_fds(pid, by_inode, mut raw_ports, mut matched_inodes, mut inaccessible)
+        }
+    }
+    deduplicate_ports(raw_ports)
+}
+
+pub fn linux_get_start_token(pid: i32) -> Option<u64> needs { std.sys.Fs } {
+    if pid <= 0 {
+        return .None
+    }
+    let scratch = std.bytes.Bytes.with_capacity(512u64)
+    if !read_proc_file("/proc/$pid/stat", mut scratch) {
+        return .None
+    }
+    match parse_proc_stat(scratch.view_of()) {
+        .Some(st) => {
+            if st.state == ProcState.Zombie {
+                .None
+            } else {
+                .Some(st.start_token)
+            }
+        },
+        .None => .None,
+    }
+}

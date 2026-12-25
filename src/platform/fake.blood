@@ -1,0 +1,356 @@
+namespace garrote;
+
+@derive(Copy, std.Eq, std.Show)
+pub struct RecordedSignal {
+    pub pid: i32
+    pub sig: i32
+    pub at_ms: u64
+}
+
+@derive(Copy)
+pub enum FakeSignalRule {
+    ExitOnSignal { pid: i32, sig: i32, delay_ms: u64 },
+    IgnoreSignal { pid: i32, sig: i32 },
+    DenyPermission { pid: i32 },
+    AlreadyGone { pid: i32 },
+    SurviveSigkill { pid: i32 },
+}
+
+pub struct FakeDelayedSpawn {
+    pub at_ms: u64
+    pub proc: ProcessInfo
+    pub spawned: bool
+}
+
+@derive(Copy)
+pub struct FakeTokenChange {
+    pub pid: i32
+    pub new_token: u64
+    pub applied: bool
+}
+
+@derive(Copy)
+pub struct FakePendingExit {
+    pub pid: i32
+    pub exit_at_ms: u64
+}
+
+pub struct FakeState {
+    pub self_pid: i32
+    pub now_ms: u64
+    pub procs: Vec<ProcessInfo>
+    pub ports: Vec<PortBinding>
+    pub inaccessible_count: u32
+    pub interrupted: bool
+    pub interrupt_at_ms: Option<u64>
+    pub rules: Vec<FakeSignalRule>
+    pub delayed_spawns: Vec<FakeDelayedSpawn>
+    pub token_changes: Vec<FakeTokenChange>
+    pub pending_exits: Vec<FakePendingExit>
+    pub sent_signals: Vec<RecordedSignal>
+    pub snapshot_calls: u32
+    pub ports_for_pids_calls: u32
+}
+
+pub fn fake_state_empty() -> FakeState {
+    FakeState {
+        self_pid: 9000,
+        now_ms: 0u64,
+        procs: [],
+        ports: [],
+        inaccessible_count: 0u32,
+        interrupted: false,
+        interrupt_at_ms: .None,
+        rules: [],
+        delayed_spawns: [],
+        token_changes: [],
+        pending_exits: [],
+        sent_signals: [],
+        snapshot_calls: 0u32,
+        ports_for_pids_calls: 0u32,
+    }
+}
+
+priv fn fake_remove_proc(mut st: FakeState, pid: i32) {
+    let kept_procs: Vec<ProcessInfo> = []
+    for p in st.procs {
+        if p.pid != pid {
+            kept_procs.push(p.clone())
+        }
+    }
+    st.procs = kept_procs
+    let kept_ports: Vec<PortBinding> = []
+    for b in st.ports {
+        if b.pid != pid {
+            kept_ports.push(b)
+        }
+    }
+    st.ports = kept_ports
+}
+
+priv fn fake_apply_due_events(mut st: FakeState) {
+    if st.interrupt_at_ms is .Some(t) {
+        if st.now_ms >= t {
+            st.interrupted = true
+        }
+    }
+    let remaining_exits: Vec<FakePendingExit> = []
+    let to_remove: Vec<i32> = []
+    for ex in st.pending_exits {
+        if st.now_ms >= ex.exit_at_ms {
+            to_remove.push(ex.pid)
+        } else {
+            remaining_exits.push(FakePendingExit { pid: ex.pid, exit_at_ms: ex.exit_at_ms })
+        }
+    }
+    st.pending_exits = remaining_exits
+    for pid in to_remove {
+        fake_remove_proc(mut st, pid)
+    }
+    for sp in mut st.delayed_spawns {
+        if !sp.spawned && st.now_ms >= sp.at_ms {
+            sp.spawned = true
+            st.procs.push(sp.proc.clone())
+        }
+    }
+}
+
+priv fn fake_proc_exists(st: FakeState, pid: i32) -> bool {
+    for p in st.procs {
+        if p.pid == pid {
+            return true
+        }
+    }
+    false
+}
+
+priv fn fake_handle_signal(mut st: FakeState, pid: i32, sig: i32) -> SignalOutcome {
+    fake_apply_due_events(mut st)
+    if sig != 0 {
+        st.sent_signals.push(RecordedSignal {
+            pid: pid,
+            sig: sig,
+            at_ms: st.now_ms,
+        })
+    }
+    for r in st.rules {
+        if r is .DenyPermission { pid: rpid } && rpid == pid {
+            return .PermissionDenied
+        }
+        if r is .AlreadyGone { pid: rpid } && rpid == pid {
+            return .AlreadyExited
+        }
+    }
+    if !fake_proc_exists(st, pid) {
+        return .AlreadyExited
+    }
+    if sig == 0 {
+        return .Sent
+    }
+    let survived_kill = false
+    let ignored = false
+    let matched_exit_delay: Option<u64> = .None
+    for r in st.rules {
+        match r {
+            .SurviveSigkill { pid: rpid } if rpid == pid => {
+                survived_kill = true
+            },
+            .IgnoreSignal { pid: rpid, sig: rsig } if rpid == pid && rsig == sig => {
+                ignored = true
+            },
+            .ExitOnSignal { pid: rpid, sig: rsig, delay_ms } if rpid == pid && rsig == sig => {
+                matched_exit_delay = .Some(delay_ms)
+            },
+            _ => (),
+        }
+    }
+    if sig == std.sys.SIGKILL {
+        if !survived_kill {
+            fake_remove_proc(mut st, pid)
+        }
+        return .Sent
+    }
+    if matched_exit_delay is .Some(delay_ms) {
+        if delay_ms == 0u64 {
+            fake_remove_proc(mut st, pid)
+        } else {
+            st.pending_exits.push(FakePendingExit {
+                pid: pid,
+                exit_at_ms: st.now_ms + delay_ms,
+            })
+        }
+        return .Sent
+    }
+    if ignored {
+        return .Sent
+    }
+    if sig == std.sys.Signal.number(.Int) || sig == std.sys.Signal.number(.Term) {
+        fake_remove_proc(mut st, pid)
+    }
+    .Sent
+}
+
+pub shareable service FakePlatformControl {
+    fn set_state(move next: FakeState);
+    fn sent_signals() -> Vec<RecordedSignal>;
+    fn current_time_ms() -> u64;
+    fn snapshot_calls() -> u32;
+    fn ports_for_pids_calls() -> u32;
+    fn alive_pids() -> Vec<i32>;
+}
+
+pub layer Platform.Fake: Platform, FakePlatformControl {
+    let state: std.sync.Shared<std.sync.Mutex<FakeState>> =
+        std.sync.Shared.new_mutex<FakeState>(fake_state_empty())
+
+    fn set_state(move next: FakeState) {
+        std.sync.Shared.with_mutex(state, |mut st| {
+            st = next
+        })
+    }
+
+    fn sent_signals() -> Vec<RecordedSignal> {
+        std.sync.Shared.with_mutex(state, |mut st| {
+            st.sent_signals.clone()
+        })
+    }
+
+    fn current_time_ms() -> u64 {
+        std.sync.Shared.with_mutex(state, |mut st| {
+            st.now_ms
+        })
+    }
+
+    fn snapshot_calls() -> u32 {
+        std.sync.Shared.with_mutex(state, |mut st| {
+            st.snapshot_calls
+        })
+    }
+
+    fn ports_for_pids_calls() -> u32 {
+        std.sync.Shared.with_mutex(state, |mut st| {
+            st.ports_for_pids_calls
+        })
+    }
+
+    fn alive_pids() -> Vec<i32> {
+        std.sync.Shared.with_mutex(state, |mut st| {
+            fake_apply_due_events(mut st)
+            let out: Vec<i32> = []
+            for p in st.procs {
+                out.push(p.pid)
+            }
+            out
+        })
+    }
+
+    fn snapshot(scan_all_ports: bool, all_states: bool) -> Snapshot {
+        std.sync.Shared.with_mutex(state, |mut st| {
+            fake_apply_due_events(mut st)
+            st.snapshot_calls = st.snapshot_calls + 1u32
+            let ports: Vec<PortBinding> = if scan_all_ports {
+                let filtered: Vec<PortBinding> = []
+                for b in st.ports {
+                    if b.listening || all_states {
+                        filtered.push(b)
+                    }
+                }
+                filtered
+            } else {
+                []
+            }
+            Snapshot {
+                procs: st.procs.clone(),
+                ports: ports,
+                inaccessible_count: st.inaccessible_count,
+            }
+        })
+    }
+
+    fn ports_for_pids(pids: [i32], all_states: bool) -> Vec<PortBinding> {
+        std.sync.Shared.with_mutex(state, |mut st| {
+            fake_apply_due_events(mut st)
+            st.ports_for_pids_calls = st.ports_for_pids_calls + 1u32
+            let out: Vec<PortBinding> = []
+            for b in st.ports {
+                if !b.listening && !all_states {
+                    continue
+                }
+                for pid in pids {
+                    if b.pid == pid {
+                        out.push(b)
+                        break
+                    }
+                }
+            }
+            out
+        })
+    }
+
+    fn get_start_token(pid: i32) -> Option<u64> {
+        std.sync.Shared.with_mutex(state, |mut st| {
+            fake_apply_due_events(mut st)
+            for tc in mut st.token_changes {
+                if tc.pid == pid && !tc.applied {
+                    tc.applied = true
+                    for p in mut st.procs {
+                        if p.pid == pid {
+                            p.start_token = tc.new_token
+                        }
+                    }
+                }
+            }
+            for p in st.procs {
+                if p.pid == pid {
+                    return .Some(p.start_token)
+                }
+            }
+            .None
+        })
+    }
+
+    fn send_signal(pid: i32, sig: i32) -> SignalOutcome {
+        std.sync.Shared.with_mutex(state, |mut st| {
+            fake_handle_signal(mut st, pid, sig)
+        })
+    }
+
+    fn sleep_ms(ms: u64) -> bool {
+        std.sync.Shared.with_mutex(state, |mut st| {
+            if st.interrupted {
+                return false
+            }
+            let target = st.now_ms + ms
+            if st.interrupt_at_ms is .Some(it) {
+                if it <= target {
+                    st.now_ms = it
+                    st.interrupted = true
+                    fake_apply_due_events(mut st)
+                    return false
+                }
+            }
+            st.now_ms = target
+            fake_apply_due_events(mut st)
+            !st.interrupted
+        })
+    }
+
+    fn is_interrupted() -> bool {
+        std.sync.Shared.with_mutex(state, |mut st| {
+            fake_apply_due_events(mut st)
+            st.interrupted
+        })
+    }
+
+    fn now_ms() -> u64 {
+        std.sync.Shared.with_mutex(state, |mut st| {
+            st.now_ms
+        })
+    }
+
+    fn self_pid() -> i32 {
+        std.sync.Shared.with_mutex(state, |mut st| {
+            st.self_pid
+        })
+    }
+}

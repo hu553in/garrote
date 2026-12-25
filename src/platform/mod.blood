@@ -1,0 +1,84 @@
+namespace garrote;
+
+extern service PosixSignalFfi {
+    fn garrote_install_sigint() = "garrote_install_sigint";
+    fn garrote_was_interrupted() -> i32 = "garrote_was_interrupted";
+    fn garrote_sleep_ms(ms: u64) -> i32 = "garrote_sleep_ms";
+    fn garrote_monotonic_ms() -> u64 = "garrote_monotonic_ms";
+    fn kill(pid: i32, sig: i32) -> i32 fails { std.os.Errno } = "kill";
+}
+
+pub service Platform {
+    fn snapshot(scan_all_ports: bool, all_states: bool) -> Snapshot;
+    fn ports_for_pids(pids: [i32], all_states: bool) -> Vec<PortBinding>;
+    fn get_start_token(pid: i32) -> Option<u64>;
+    fn send_signal(pid: i32, sig: i32) -> SignalOutcome;
+    fn sleep_ms(ms: u64) -> bool;
+    fn is_interrupted() -> bool;
+    fn now_ms() -> u64;
+    fn self_pid() -> i32;
+}
+
+pub fn install_sigint_handler() needs { PosixSignalFfi } {
+    PosixSignalFfi.garrote_install_sigint()
+}
+
+pub layer Platform.Live: Platform needs { std.sys.Fs, PosixSignalFfi, MacosProcFfi } {
+
+    fn snapshot(scan_all_ports: bool, all_states: bool) -> Snapshot {
+        match std.os.target() {
+            .MacOs => macos_snapshot(scan_all_ports, all_states),
+            .Linux => linux_snapshot(scan_all_ports, all_states),
+            _ => Snapshot { procs: [], ports: [], inaccessible_count: 0u32 },
+        }
+    }
+
+    fn ports_for_pids(pids: [i32], all_states: bool) -> Vec<PortBinding> {
+        match std.os.target() {
+            .MacOs => macos_ports_for_pids(pids, all_states),
+            .Linux => linux_ports_for_pids(pids, all_states),
+            _ => [],
+        }
+    }
+
+    fn get_start_token(pid: i32) -> Option<u64> {
+        match std.os.target() {
+            .MacOs => macos_get_start_token(pid),
+            .Linux => linux_get_start_token(pid),
+            _ => .None,
+        }
+    }
+
+    fn send_signal(pid: i32, sig: i32) -> SignalOutcome {
+        try {
+            let _ = PosixSignalFfi.kill(pid, sig)?
+            SignalOutcome.Sent
+        } catch {
+            std.os.Errno { code } => {
+                if code == std.os.ESRCH {
+                    SignalOutcome.AlreadyExited
+                } else if code == std.os.EPERM {
+                    SignalOutcome.PermissionDenied
+                } else {
+                    SignalOutcome.Failed(code)
+                }
+            },
+        }
+    }
+
+    fn sleep_ms(ms: u64) -> bool {
+        PosixSignalFfi.garrote_sleep_ms(ms) != 0
+    }
+
+    fn is_interrupted() -> bool {
+        PosixSignalFfi.garrote_was_interrupted() != 0
+    }
+
+    fn now_ms() -> u64 {
+        PosixSignalFfi.garrote_monotonic_ms()
+    }
+
+    fn self_pid() -> i32 {
+        std.os.current_pid().to_i32()
+    }
+}

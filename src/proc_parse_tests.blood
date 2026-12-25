@@ -1,0 +1,138 @@
+namespace garrote;
+
+priv fn str_to_bytes_vec(s: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        out.push(std.text.byte(s, i))
+    }
+    out
+}
+
+test "proc stat weird comms with spaces, parens, unicode, and zombie Z" {
+    let s1 = str_to_bytes_vec("4210 (Web Content) S 1020 4210 1020 0 -1 4194304 1 0 0 0 10 2 0 0 20 0 4 0 987654 12345 100")
+    let p1 = parse_proc_stat(s1.view_of())
+    assert p1 is .Some(_)
+    if p1 is .Some(st) {
+        assert st.pid == 4210
+        assert st.comm == "Web Content"
+        assert st.state == ProcState.Alive
+        assert st.ppid == 1020
+        assert st.start_token == 987654u64
+    }
+
+    let s2 = str_to_bytes_vec("777 (foo)bar) Z 55 777 55 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 445566 0 0")
+    let p2 = parse_proc_stat(s2.view_of())
+    if p2 is .Some(st) {
+        assert st.pid == 777
+        assert st.comm == "foo)bar"
+        assert st.state == ProcState.Zombie
+        assert st.ppid == 55
+        assert st.start_token == 445566u64
+    } else {
+        assert false
+    }
+
+    let s3 = str_to_bytes_vec("99 (демон 🚀) T 1 99 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 112233 0 0")
+    let p3 = parse_proc_stat(s3.view_of())
+    if p3 is .Some(st) {
+        assert st.pid == 99
+        assert st.comm == "демон 🚀"
+        assert st.state == ProcState.Stopped
+        assert st.ppid == 1
+        assert st.start_token == 112233u64
+    } else {
+        assert false
+    }
+}
+
+test "proc cmdline replaces NUL with spaces and strips trailing NULs" {
+    let raw: Vec<u8> = [110u8, 111u8, 100u8, 101u8, 0u8, 115u8, 114u8, 118u8, 0u8, 0u8]
+    assert parse_proc_cmdline(raw.view_of()) == "node srv"
+
+    let empty: Vec<u8> = [0u8, 0u8]
+    assert parse_proc_cmdline(empty.view_of()) == ""
+}
+
+test "proc status parses Uid, VmRSS, VmSize, SigIgn and kernel thread rules" {
+    let txt = "Name:\tnode\nUid:\t1000\t1000\t1000\t1000\nVmSize:\t102400 kB\nVmRSS:\t4096 kB\nSigIgn:\t0000000000000002\n"
+    let raw = str_to_bytes_vec(txt)
+    let st = parse_proc_status(raw.view_of())
+    assert st.uid == 1000u32
+    assert st.rss_bytes == 4194304u64
+    assert st.has_vm_size
+    assert (st.sig_ign_mask & 2u64) != 0u64
+    assert !is_linux_kernel_thread(500, 1, .Alive, st.has_vm_size)
+    assert is_linux_kernel_thread(2, 0, .Alive, false)
+    assert is_linux_kernel_thread(88, 2, .Alive, false)
+    assert is_linux_kernel_thread(99, 1, .Alive, false)
+    assert !is_linux_kernel_thread(777, 55, .Zombie, false)
+}
+
+test "proc net tcp and tcp6 big-endian port, uid, inode, ipv4-mapped, dedup" {
+    let tcp4 = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 51234 1 0 100 0 0 10 0\n   1: 00000000:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 99999 1 0 100 0 0 10 0\n   2: 0100007F:1F90 0100007F:C350 01 00000000:00000000 00:00000000 00000000  1000        0 55555 1 0 100 0 0 10 0\n"
+    let e4 = parse_proc_net_tcp(str_to_bytes_vec(tcp4).view_of(), false)
+    assert e4.len() == 2u64
+    assert e4[0u64].local_port == 3000u16
+    assert e4[0u64].owner_uid == 1000u32
+    assert e4[0u64].inode == 51234u64
+    assert e4[0u64].listening
+    assert e4[1u64].local_port == 80u16
+    assert e4[1u64].owner_uid == 0u32
+    assert e4[1u64].inode == 99999u64
+
+    let tcp6 = "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 00000000000000000000000000000000:0BB8 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 61234 1 0 100 0 0 10 0\n   1: 0000000000000000FFFF00000100007F:1F90 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 61235 1 0 100 0 0 10 0\n"
+    let e6 = parse_proc_net_tcp(str_to_bytes_vec(tcp6).view_of(), false)
+    assert e6.len() == 2u64
+    assert e6[0u64].local_port == 3000u16
+    assert e6[1u64].local_port == 8080u16
+
+    assert parse_socket_link_inode("socket:[51234]") == .Some(51234u64)
+    assert parse_socket_link_inode("pipe:[123]") == .None
+
+    let dedup = deduplicate_ports([
+        PortBinding { pid: 100, owner_uid: 1000u32, proto: .Tcp, local_port: 3000u16, listening: true },
+        PortBinding { pid: 100, owner_uid: 1000u32, proto: .Tcp, local_port: 3000u16, listening: true },
+        PortBinding { pid: 101, owner_uid: 1000u32, proto: .Tcp, local_port: 3000u16, listening: true },
+    ])
+    assert dedup.len() == 2u64
+}
+
+test "property: proc stat round-trip across arbitrary comms and start tokens" {
+    verify.property(verify.TrialOptions { seed: 42u64, trials: 120u64, name: "proc_stat_rt" }) { mut t =>
+        let pid = (t.uint_span(2u64, 999999u64)).to_i32()
+        let ppid = (t.uint_span(0u64, 999999u64)).to_i32()
+        let start = t.uint_span(1u64, 9999999999u64)
+        let comm_choice = t.pick(5u64)
+        let comm = if comm_choice == 0u64 {
+            "node"
+        } else if comm_choice == 1u64 {
+            "Web Content"
+        } else if comm_choice == 2u64 {
+            "a(b)c)d"
+        } else if comm_choice == 3u64 {
+            "x y (z)"
+        } else {
+            "worker-1"
+        }
+        let state_pick = t.pick(3u64)
+        let state_ch = if state_pick == 0u64 { "S" } else if state_pick == 1u64 { "Z" } else { "T" }
+        let line = "$pid ($comm) $state_ch $ppid 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 $start 0 0"
+        let parsed = parse_proc_stat(str_to_bytes_vec(line).view_of())
+        match parsed {
+            .Some(st) => st.pid == pid && st.ppid == ppid && st.comm == comm && st.start_token == start,
+            .None => false,
+        }
+    }
+}
+
+test "property: hex port parser matches big-endian u16" {
+    verify.property(verify.TrialOptions { seed: 99u64, trials: 150u64, name: "proc_net_port" }) { mut t =>
+        let port = (t.uint_span(1u64, 65535u64)).to_u16()
+        let uid = (t.uint_span(0u64, 65534u64)).to_u32()
+        let inode = t.uint_span(1u64, 9999999u64)
+        let hex_port = std.text.fmt_hex_u64_upper(port.to_u64(), 4u64)
+        let line = "  sl  local_address rem_address st tx rx tr tm retrnsmt uid timeout inode\n   0: 0100007F:$hex_port 00000000:0000 0A 0:0 0:0 0 $uid 0 $inode\n"
+        let parsed = parse_proc_net_tcp(str_to_bytes_vec(line).view_of(), false)
+        parsed.len() == 1u64 && parsed[0u64].local_port == port && parsed[0u64].owner_uid == uid && parsed[0u64].inode == inode
+    }
+}
