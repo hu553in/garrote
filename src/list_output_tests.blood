@@ -1,0 +1,300 @@
+namespace garrote
+
+test "resolve: name vs cmd/--full, regex substring, and cross-target deduplication" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState { self_pid: 9000 }
+        st.procs.push(mk_proc(9000, 1, "garrote", "garrote list --full VITE"))
+        st.procs.push(mk_proc(150, 1, "node", "/usr/local/bin/node ./dist/vite-server.js --port 3000"))
+        st.procs.push(mk_proc(151, 1, "python", "python3 worker.py"))
+        st.procs.push(mk_proc(152, 1, "unavailable", ""))
+        st.ports.push(PortBinding { pid: 150, owner_uid: 501u32, local_port: 3000u16 })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["list", "VITE", "--json"]) == 1u8
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_cli(["list", "--full", "VITE", "--json"]) == 0u8
+        assert [p.pid for p in decode_list_stdout()?.processes] == [150]
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_cli(["list", "/vite|VITE/", "--json"]) == 0u8
+        assert [p.pid for p in decode_list_stdout()?.processes] == [150]
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_cli(["list", "re:garrote", "--json"]) == 1u8
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_cli(["list", "re:^$", "--json"]) == 1u8
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_cli(["list", "cmd:garrote list --full", "--json"]) == 1u8
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_cli(["--dry-run", "--full", "garrote list", "--json"]) == 1u8
+        let nf_rep = decode_kill_stdout()?
+        assert nf_rep.status == .NotFound
+        assert nf_rep.skipped.is_empty()
+        std.sys.Stdio.Capture.clear_stdout()
+
+        assert run_cli([":3000", "pid:150", "NODE", "cmd:vite", "--json"]) == 0u8
+        assert FakePlatformControl.sent_signals().len() == 1u64
+        let krep = decode_kill_stdout()?
+        assert krep.status == .Ok
+        assert krep.unmatched.is_empty()
+        assert krep.results.len() == 1u64
+        assert krep.results[0u64].pid == 150
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["re:^python", "--json"]) == 0u8
+        let rrep = decode_kill_stdout()?
+        assert rrep.results.len() == 1u64
+        assert rrep.results[0u64].pid == 151
+    }
+}
+
+test "kill output: partial match, not_found with inaccessible hint, and -q quiet stdout" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState {}
+        st.procs.push(mk_proc(901, 1, "web", "node web.js"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--dry-run", "-s", "HUP", "901"]) == 0u8
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("would send SIGHUP to pid 901")
+        assert FakePlatformControl.sent_signals().is_empty()
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState {}
+        st.procs.push(mk_proc(901, 1, "web", "node web.js"))
+        st.ports.push(PortBinding { pid: 901, owner_uid: 501u32, local_port: 3000u16 })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli([":3000", ":8080"]) == 0u8
+        assert FakePlatformControl.alive_pids().is_empty()
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("901")
+        assert out.contains("SIGINT")
+        assert std.sys.Stdio.Capture.stderr_text()?.contains(":8080")
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState { inaccessible_count: 14u32 }
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli([":9999"]) == 1u8
+        let err_out = std.sys.Stdio.Capture.stderr_text()?
+        assert err_out.contains("14")
+        assert err_out.contains("sudo")
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState {}
+        st.procs.push(mk_proc(903, 1, "web", "node web.js"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["-q", "903"]) == 0u8
+        assert FakePlatformControl.alive_pids().len() == 0u64
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+test "list: port-first sort, --ports target intersection, hidden port exit 3, and interrupted exit 130" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState {}
+        st.procs.push(mk_proc(50, 1, "plain-low", "plain"))
+        st.procs.push(mk_proc(500, 1, "web-high", "web"))
+        st.ports.push(PortBinding { pid: 500, owner_uid: 501u32, local_port: 8080u16 })
+        st.ports.push(PortBinding { pid: 0, owner_uid: 0u32, local_port: 80u16 })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["list", "--json"]) == 0u8
+        let lrep = decode_list_stdout()?
+        assert lrep.status == .Ok
+        assert [p.pid for p in lrep.processes] == [500, 50]
+        assert lrep.hidden_ports.len() == 1u64
+        assert lrep.hidden_ports[0u64].port == 80u16
+        assert lrep.hidden_ports[0u64].owner_uid == 0u32
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["list", "--ports", "--json", "pid:50"]) == 1u8
+        let rep1 = decode_list_stdout()?
+        assert rep1.status == .NotFound
+        assert rep1.unmatched == ["pid:50"]
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["list", "--ports", "--json", "pid:50", "pid:500"]) == 0u8
+        let rep2 = decode_list_stdout()?
+        assert rep2.status == .Ok
+        assert [p.pid for p in rep2.processes] == [500]
+        assert rep2.unmatched == ["pid:50"]
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["list", ":80", "--json"]) == 3u8
+        let rep3 = decode_list_stdout()?
+        assert rep3.status == .PartialError
+        assert rep3.hidden_ports.len() == 1u64
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState { interrupted: true }
+        st.procs.push(mk_proc(3220, 1, "app", "app"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["list", "--json", "pid:3220"]) == 130u8
+        assert decode_list_stdout()?.status == .Interrupted
+    }
+}
+
+test "list output: empty --ports, table pipe alignment, --tree subtree and cyclic ppid" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState {}
+        st.procs.push(mk_proc(1000, 1, "worker", "worker"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["list", "--ports", "--json"]) == 0u8
+        let rep = decode_list_stdout()?
+        assert rep.status == .Ok
+        assert rep.processes.is_empty()
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState {}
+        st.procs.push(mk_proc(1001, 1, "parent", "parent"))
+        st.procs.push(mk_proc(1002, 1001, "child", "child"))
+        st.procs.push(mk_proc(1003, 1, "other", "other"))
+        st.ports.push(PortBinding { pid: 1001, owner_uid: 501u32, local_port: 3000u16 })
+        st.ports.push(PortBinding { pid: 1001, owner_uid: 501u32, local_port: 8080u16 })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["list", "--ports", "--json"]) == 0u8
+        assert [p.pid for p in decode_list_stdout()?.processes] == [1001]
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["list", "--tree", "pid:1001"]) == 0u8
+        let tree_out = std.sys.Stdio.Capture.stdout_text()?
+        assert tree_out.contains("└─ child")
+        assert !tree_out.contains("other")
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["list", "pid:1001", "pid:1002"]) == 0u8
+        let tbl = std.sys.Stdio.Capture.stdout_text()?
+        let tbl_lines = std.text.split(tbl.trim_end(), "\n")
+        assert tbl_lines.len() == 3u64
+        let header_cells = [c.trim() for c in std.text.split(tbl_lines[0u64], "|")]
+        assert header_cells == ["PID", "PPID", "UID", "RSS", "PORTS", "CMD"]
+        let row1_cells = [c.trim() for c in std.text.split(tbl_lines[1u64], "|")]
+        let row2_cells = [c.trim() for c in std.text.split(tbl_lines[2u64], "|")]
+        assert row1_cells[0u64] == "1001"
+        assert row1_cells[4u64] == "tcp:3000,tcp:8080"
+        assert row2_cells[0u64] == "1002"
+        assert row2_cells[4u64] == "-"
+        for i in 0u64..tbl_lines[0u64].len() {
+            if std.text.byte(tbl_lines[0u64], i) == '|' {
+                assert std.text.byte(tbl_lines[1u64], i) == '|'
+                assert std.text.byte(tbl_lines[2u64], i) == '|'
+            }
+        }
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState {}
+        st.procs.push(mk_proc(458, 461, "cyc-tail", "cyc-tail"))
+        st.procs.push(mk_proc(459, 460, "cyc-leaf", "cyc-leaf"))
+        st.procs.push(mk_proc(460, 461, "cyc-a", "cyc-a"))
+        st.procs.push(mk_proc(461, 460, "cyc-b", "cyc-b"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["list", "--tree"]) == 0u8
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        let lines = std.text.split(out.trim_end(), "\n")
+        assert lines.len() == 5u64
+        let root_b = lines[1u64].ends_with("| cyc-b")
+            && lines[2u64].ends_with("| ├─ cyc-tail")
+            && lines[3u64].ends_with("| └─ cyc-a")
+            && lines[4u64].ends_with("|    └─ cyc-leaf")
+        let root_a = lines[1u64].ends_with("| cyc-a")
+            && lines[2u64].ends_with("| ├─ cyc-leaf")
+            && lines[3u64].ends_with("| └─ cyc-b")
+            && lines[4u64].ends_with("|    └─ cyc-tail")
+        assert root_b || root_a
+    }
+}
+
+test "output: human text sanitizes control chars while JSON keeps raw cmdline" {
+    let raw_bytes = std.bytes.Bytes.with_capacity(64u64)
+    raw_bytes.push_str("evil")
+    raw_bytes.push_byte(10u8)
+    raw_bytes.push_str("2 | 9999 | spoof")
+    raw_bytes.push_byte(13u8)
+    raw_bytes.push_byte(27u8)
+    raw_bytes.push_str("[31mred")
+    raw_bytes.push_byte(127u8)
+    raw_bytes.push_byte(194u8)
+    raw_bytes.push_byte(155u8)
+    raw_bytes.push_str("2J ")
+    raw_bytes.push_str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    raw_bytes.push_str("демон 🚀 TAIL_SENTINEL")
+    let nasty_cmd = std.text.from_utf8_lossy(raw_bytes.view_of())
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState {}
+        st.procs.push(mk_proc(2950, 1, "evil\nproc", nasty_cmd))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["list", "pid:2950"]) == 0u8
+        let trunc_human = std.sys.Stdio.Capture.stdout_text()?
+        let trunc_lines = std.text.split(trunc_human.trim(), "\n")
+        assert trunc_lines.len() == 2u64
+        assert trunc_lines[1u64].ends_with("...")
+        assert !trunc_lines[1u64].contains("TAIL_SENTINEL")
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["list", "--full", "pid:2950"]) == 0u8
+        let human = std.sys.Stdio.Capture.stdout_text()?
+        let lines = std.text.split(human.trim(), "\n")
+        assert lines.len() == 2u64
+        assert lines[1u64].contains("демон 🚀 TAIL_SENTINEL")
+        let row_bytes: [u8] = lines[1u64]
+        for i in 0u64..row_bytes.len() {
+            let b = row_bytes[i]
+            assert b >= 32u8 && b != 127u8
+            if b == 194u8 && i + 1u64 < row_bytes.len() {
+                let b2 = row_bytes[i + 1u64]
+                assert b2 < 128u8 || b2 > 159u8
+            }
+        }
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["list", "--json", "pid:2950"]) == 0u8
+        assert decode_list_stdout()?.processes[0u64].cmdline == nasty_cmd
+    }
+}
+
+test "cli envelope: invalid --json error v1, sanitized human error, --version, --help, and empty args" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        assert run_cli(["--unknown-flag", "--json", ":3000"]) == 2u8
+        let err_rep = std.json.decode<ErrorReportJson>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert err_rep.version == 1u32
+        assert err_rep.command == "error"
+        assert err_rep.status == "invalid_args"
+        assert err_rep.error.len() > 0u64
+
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run_cli(["pid:0\nbad"]) == 2u8
+        let err_lines = std.text.split(std.sys.Stdio.Capture.stderr_text()?.trim_end(), "\n")
+        assert err_lines.len() == 1u64
+        assert err_lines[0u64].contains("0 bad")
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["--version"]) == 0u8
+        assert std.sys.Stdio.Capture.stdout_text()? == "garrote $VERSION\n"
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["--help"]) == 0u8
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("USAGE:")
+
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run_cli([]) == 2u8
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("usage: garrote")
+    }
+}

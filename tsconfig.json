@@ -21,5 +21,5 @@
     "typeRoots": ["./site/node_modules/@types"],
     "types": ["node", "bun"]
   },
-  "include": ["tests/**/*.ts", "bench/**/*.ts"]
+  "include": ["scripts/**/*.ts", "tests/**/*.ts", "bench/**/*.ts"]
 }

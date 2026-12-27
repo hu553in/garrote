@@ -1,0 +1,402 @@
+namespace garrote
+
+@derive(Copy, std.Eq, std.Show)
+pub struct RecordedSignal {
+    pub pid: i32
+    pub sig: i32
+    pub at_ms: u64
+}
+
+@derive(Copy)
+pub enum FakeSignalRule {
+    ExitOnSignal { pid: i32, sig: i32, delay_ms: u64 },
+    IgnoreSignal { pid: i32, sig: i32 },
+    DenyPermission { pid: i32 },
+    FailErrno { pid: i32, code: i32 },
+    SurviveSigkill { pid: i32 },
+}
+
+pub enum TimedEvent {
+    Spawn(ProcessInfo),
+    Exit(i32),
+    Exec { pid: i32, name: str, cmdline: str },
+    Reparent { pid: i32, ppid: i32 },
+    SetState { pid: i32, state: ProcState },
+    HideInSnapshot { pid: i32, hidden: bool },
+    TokenOverride { pid: i32, lookup: StartTokenLookup },
+    AddRule(FakeSignalRule),
+    Interrupt,
+}
+
+pub struct ScheduledEvent {
+    pub at_ms: u64
+    pub event: TimedEvent
+}
+
+pub struct FakeState {
+    pub self_pid: i32 = 9000
+    pub os: std.os.Os = std.os.target()
+    pub now_ms: u64 = 0u64
+    pub procs: Vec<ProcessInfo> = []
+    pub ports: Vec<PortBinding> = []
+    pub inaccessible_count: u32 = 0u32
+    pub interrupted: bool = false
+    pub interrupt_on_token_lookup: bool = false
+    pub interrupt_after_signals: Option<u64> = .None
+    pub clock_step_on_signal_ms: u64 = 0u64
+    pub tty_lines: Vec<TtyLine> = []
+    pub tty_line_idx: u64 = 0u64
+    pub tty_on_read_advance_ms: u64 = 0u64
+    pub rules: Vec<FakeSignalRule> = []
+    pub events: Vec<ScheduledEvent> = []
+    pub hidden_in_snapshot: Set<i32> = Set.new()
+    pub token_overrides: Vec<(i32, StartTokenLookup)> = []
+    pub sent_signals: Vec<RecordedSignal> = []
+    pub fail_snapshot_at_ms: Option<u64> = .None
+}
+
+priv fn fake_remove_proc(mut st: FakeState, pid: i32) {
+    st.procs.retain { p => p.pid != pid }
+    st.ports.retain { b => b.pid != pid }
+}
+
+priv fn fake_set_token_override(mut st: FakeState, pid: i32, lookup: StartTokenLookup) {
+    for pair in mut st.token_overrides {
+        if pair.0 == pid {
+            pair.1 = lookup
+            return
+        }
+    }
+    st.token_overrides.push((pid, lookup))
+}
+
+priv fn fake_apply_due_events(mut st: FakeState) {
+    let remaining: Vec<ScheduledEvent> = []
+    for ev in st.events {
+        if st.now_ms < ev.at_ms {
+            remaining.push(ev.clone())
+            continue
+        }
+        match ev.event {
+            .Spawn(proc) => st.procs.push(proc.clone()),
+            .Exit(pid) => fake_remove_proc(mut st, pid),
+            .Exec { pid, name, cmdline } => {
+                for p in mut st.procs {
+                    if p.pid == pid {
+                        p.name = name.clone()
+                        p.cmdline = cmdline.clone()
+                    }
+                }
+            },
+            .Reparent { pid, ppid } => {
+                for p in mut st.procs {
+                    if p.pid == pid {
+                        p.ppid = ppid
+                    }
+                }
+            },
+            .SetState { pid, state } => {
+                for p in mut st.procs {
+                    if p.pid == pid {
+                        p.state = state
+                    }
+                }
+            },
+            .HideInSnapshot { pid, hidden } => {
+                if hidden {
+                    let _ = st.hidden_in_snapshot.insert(pid)
+                } else {
+                    let _ = st.hidden_in_snapshot.remove(pid)
+                }
+            },
+            .TokenOverride { pid, lookup } => fake_set_token_override(mut st, pid, lookup),
+            .AddRule(rule) => st.rules.push(rule),
+            .Interrupt => st.interrupted = true,
+        }
+    }
+    st.events = remaining
+}
+
+priv fn fake_next_interrupt_at(st: FakeState) -> Option<u64> {
+    let best: Option<u64> = .None
+    for ev in st.events {
+        if ev.event is .Interrupt {
+            best = match best {
+                .None => .Some(ev.at_ms),
+                .Some(prev) => if ev.at_ms < prev { .Some(ev.at_ms) } else { .Some(prev) },
+            }
+        }
+    }
+    best
+}
+
+priv fn fake_handle_signal(mut st: FakeState, pid: i32, sig: i32) -> SignalOutcome {
+    fake_apply_due_events(mut st)
+    if sig != 0 {
+        if st.clock_step_on_signal_ms > 0u64 {
+            st.now_ms += st.clock_step_on_signal_ms
+        }
+        st.sent_signals.push(RecordedSignal {
+            pid: pid,
+            sig: sig,
+            at_ms: st.now_ms,
+        })
+        if st.interrupt_after_signals is .Some(n) {
+            if st.sent_signals.len() >= n {
+                st.interrupted = true
+            }
+        }
+    }
+    for r in st.rules {
+        match r {
+            .DenyPermission { pid: rpid } if rpid == pid => return .PermissionDenied,
+            .FailErrno { pid: rpid, code } if rpid == pid && sig != 0 => return .Failed(code),
+            _ => (),
+        }
+    }
+    if !std.slice.any(st.procs.view_of(), { p => p.pid == pid }) {
+        return .AlreadyExited
+    }
+    if sig == 0 {
+        return .Sent
+    }
+    let survived_kill = false
+    let ignored = false
+    let matched_exit_delay: Option<u64> = .None
+    for r in st.rules {
+        match r {
+            .SurviveSigkill { pid: rpid } if rpid == pid => survived_kill = true,
+            .IgnoreSignal { pid: rpid, sig: rsig } if rpid == pid && rsig == sig => ignored = true,
+            .ExitOnSignal { pid: rpid, sig: rsig, delay_ms } if rpid == pid && rsig == sig => {
+                matched_exit_delay = .Some(delay_ms)
+            },
+            _ => (),
+        }
+    }
+    if sig == std.sys.SIGKILL {
+        if !survived_kill {
+            fake_remove_proc(mut st, pid)
+        }
+        return .Sent
+    }
+    if matched_exit_delay is .Some(delay_ms) {
+        if delay_ms == 0u64 {
+            fake_remove_proc(mut st, pid)
+        } else {
+            st.events.push(ScheduledEvent { at_ms: st.now_ms + delay_ms, event: .Exit(pid) })
+        }
+        return .Sent
+    }
+    if ignored {
+        return .Sent
+    }
+    if sig == std.sys.Signal.number(.Int) || sig == std.sys.Signal.number(.Term) {
+        fake_remove_proc(mut st, pid)
+    }
+    .Sent
+}
+
+pub shareable service FakePlatformControl {
+    fn set_state(move next: FakeState);
+    fn sent_signals() -> Vec<RecordedSignal>;
+    fn current_time_ms() -> u64;
+    fn alive_pids() -> Vec<i32>;
+}
+
+pub layer Platform.Fake: Platform, FakePlatformControl {
+    let state: std.sync.Mutex<FakeState> = std.sync.Mutex.new(FakeState {})
+
+    fn set_state(move next: FakeState) {
+        state.with { mut st => st = next }
+    }
+
+    fn sent_signals() -> Vec<RecordedSignal> {
+        state.with { st => st.sent_signals.clone() }
+    }
+
+    fn current_time_ms() -> u64 {
+        state.with { st => st.now_ms }
+    }
+
+    fn alive_pids() -> Vec<i32> {
+        state.with { mut st =>
+            fake_apply_due_events(mut st)
+            [p.pid for p in st.procs]
+        }
+    }
+
+    fn snapshot(scan_all_ports: bool) -> Snapshot {
+        state.with { mut st =>
+            fake_apply_due_events(mut st)
+            if st.fail_snapshot_at_ms is .Some(fail_ms) && st.now_ms >= fail_ms {
+                return Snapshot.failed()
+            }
+            let ports: Option<Vec<PortBinding>> = if scan_all_ports {
+                .Some(st.ports.clone())
+            } else {
+                .None
+            }
+            let visible_procs = [p.clone() for p in st.procs if !st.hidden_in_snapshot.contains(p.pid)]
+            Snapshot {
+                procs: visible_procs,
+                ports: ports,
+                inaccessible_count: st.inaccessible_count,
+            }
+        }
+    }
+
+    fn ports_for_pids(pids: [i32]) -> Vec<PortBinding> {
+        state.with { mut st =>
+            fake_apply_due_events(mut st)
+            let out: Vec<PortBinding> = []
+            for b in st.ports {
+                if std.slice.any(pids, { pid => b.pid == pid }) {
+                    out.push(b)
+                }
+            }
+            out
+        }
+    }
+
+    fn get_start_token(pid: i32) -> StartTokenLookup {
+        state.with { mut st =>
+            fake_apply_due_events(mut st)
+            if st.interrupt_on_token_lookup {
+                st.interrupted = true
+            }
+            for pair in st.token_overrides {
+                if pair.0 == pid {
+                    return pair.1
+                }
+            }
+            for p in st.procs {
+                if p.pid == pid {
+                    return if p.state == .Zombie { .Exited } else { .Token(p.start_token) }
+                }
+            }
+            .Exited
+        }
+    }
+
+    fn send_signal(pid: i32, sig: i32) -> SignalOutcome {
+        state.with { mut st => fake_handle_signal(mut st, pid, sig) }
+    }
+
+    fn sleep_ms(ms: u64) -> bool {
+        state.with { mut st =>
+            if st.interrupted {
+                return false
+            }
+            let target = st.now_ms + ms
+            if fake_next_interrupt_at(st) is .Some(it) {
+                if it <= target {
+                    st.now_ms = it
+                    st.interrupted = true
+                    fake_apply_due_events(mut st)
+                    return false
+                }
+            }
+            st.now_ms = target
+            fake_apply_due_events(mut st)
+            !st.interrupted
+        }
+    }
+
+    fn is_interrupted() -> bool {
+        state.with { mut st =>
+            fake_apply_due_events(mut st)
+            st.interrupted
+        }
+    }
+
+    fn read_tty_line() -> TtyLine {
+        state.with { mut st =>
+            fake_apply_due_events(mut st)
+            if st.interrupted {
+                return .Interrupted
+            }
+            if st.tty_on_read_advance_ms > 0u64 {
+                st.now_ms += st.tty_on_read_advance_ms
+                fake_apply_due_events(mut st)
+            }
+            if st.tty_line_idx < st.tty_lines.len() {
+                let item = st.tty_lines[st.tty_line_idx].clone()
+                st.tty_line_idx += 1u64
+                if item is .Interrupted {
+                    st.interrupted = true
+                }
+                return item
+            }
+            .Eof
+        }
+    }
+
+    fn now_ms() -> u64 {
+        state.with { st => st.now_ms }
+    }
+
+    fn self_pid() -> i32 {
+        state.with { st => st.self_pid }
+    }
+
+    fn target_os() -> std.os.Os {
+        state.with { st => st.os }
+    }
+}
+
+pub fn sig_int() -> i32 {
+    std.sys.Signal.number(.Int)
+}
+
+pub fn sig_term() -> i32 {
+    std.sys.Signal.number(.Term)
+}
+
+@derive(std.Json)
+pub struct WireResultOutcome {
+    pub pid: i32
+    pub outcome: str
+    pub final_signal: Option<str>
+    pub error: Option<str>
+}
+
+@derive(std.Json)
+pub struct WireKillStatusEnvelope {
+    pub status: str
+    pub results: Vec<WireResultOutcome>
+}
+
+pub fn decode_kill_stdout() -> KillReportJson needs { std.sys.Stdio.CaptureControl } fails { std.Malformed, std.json.Bad } {
+    std.json.decode<KillReportJson>(std.sys.Stdio.Capture.stdout_text()?)?
+}
+
+pub fn decode_kill_wire_stdout() -> WireKillStatusEnvelope needs { std.sys.Stdio.CaptureControl } fails { std.Malformed, std.json.Bad } {
+    std.json.decode<WireKillStatusEnvelope>(std.sys.Stdio.Capture.stdout_text()?)?
+}
+
+pub fn decode_list_stdout() -> ListReportJson needs { std.sys.Stdio.CaptureControl } fails { std.Malformed, std.json.Bad } {
+    std.json.decode<ListReportJson>(std.sys.Stdio.Capture.stdout_text()?)?
+}
+
+pub fn find_sig_index(sigs: Vec<RecordedSignal>, pid: i32, sig: i32) -> Option<u64> {
+    sigs.find_index { s => s.pid == pid && s.sig == sig }
+}
+
+pub fn mk_proc(pid: i32, ppid: i32, name: str, cmd: str) -> ProcessInfo {
+    ProcessInfo {
+        pid: pid,
+        ppid: ppid,
+        uid: 501u32,
+        start_token: (pid.to_u64() * 1000u64) + 7u64,
+        state: .Alive,
+        name: name.clone(),
+        cmdline: cmd.clone(),
+        rss_bytes: 16777216u64,
+        sig_ign_mask: 0u64,
+    }
+}
+
+pub fn ignore_int_term(mut st: FakeState, pid: i32) {
+    st.rules.push(.IgnoreSignal { pid: pid, sig: sig_int() })
+    st.rules.push(.IgnoreSignal { pid: pid, sig: sig_term() })
+}

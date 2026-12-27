@@ -1,29 +1,22 @@
-# Garrote
+# Garrote 🩸
 
 [![CI](https://github.com/hu553in/garrote/actions/workflows/ci.yml/badge.svg)](https://github.com/hu553in/garrote/actions/workflows/ci.yml)
+[![Listed in Awesome Blood](https://img.shields.io/badge/Listed%20in-Awesome%20Blood-c81e32?style=flat-square)](https://techdev009.github.io/awesome-blood/)
 
-A fast, zero-footgun process and port killer with graceful `--bleed` signal escalation, written in
-[Blood](https://blood-lang.org). Free ports, stop stuck dev servers, and inspect sockets from one
-native binary without `lsof`, `ps`, or Node.js.
+A native process and port killer for macOS and Linux, written in [Blood](https://blood-lang.org).
+Target a TCP port, PID, process name, command line, or regex.
 
-- **2.7×–3.1× faster than `lsof`.** Discovers a TCP `LISTEN` port in **19.9 ms** vs
-  `lsof -nP -i TCP:<port> -sTCP:LISTEN` at **56.5 ms** (**2.84×**) and `lsof -i` at **61.3 ms**
-  (**3.08×**), and dispatches a fire-and-forget kill (`-s TERM`) in **21.9 ms** vs guarded
-  `lsof -nP -ti ... -> kill` at **59.8 ms** (**2.73×**; measured on Apple M4 Pro,
-  `hyperfine --warmup 5 --runs 50`, [bench/results.json](bench/results.json)).
-- **Tiny native binary.** **1.02 MiB** (`1,064,740` bytes), **6.92 ms** cold start, zero external
-  runtime dependencies. Direct `libproc` on macOS and `/proc` on Linux.
-- **Graceful `--bleed` by default.** Escalates `SIGINT` (1.5 s, auto-skipped on Linux when `SigIgn`
-  bit 1 is set) → `SIGTERM` (2.5 s) → `SIGKILL` (1 s confirmation), stopping as soon as the process
-  exits.
-- **Safe for humans and AI coding agents.** Hard-blocks `pid <= 1`, self, and your entire ancestor
-  chain even under `--force`; verifies `start_token` before every `kill(2)` against PID reuse; emits
-  a stable `--json` v1 contract (including code `2` `invalid_args` errors) and exits `4` on non-TTY
-  ambiguity instead of guessing.
+- **Free a port.** Run `garrote :3000` to stop the processes listening on TCP port 3000. Garrote
+  reads `sysctl` and `libproc` on macOS and `/proc` on Linux.
+- **Give processes time to exit.** By default, `--bleed` sends `SIGINT` and waits up to 1.5s, then
+  sends `SIGTERM` and waits up to 2.5s. It sends `SIGKILL` only if the process is still running and
+  waits up to 1s for exit. If the process ignores `SIGINT`, Garrote starts with `SIGTERM`.
+- **Protect the calling shell.** Even with `--force`, Garrote blocks itself and its ancestors. It
+  checks each process's start time before sending a signal in case the OS reused the PID.
 
 ```bash
 $ garrote :3000
-killed pid 4182 (node) via SIGTERM in 1540ms [tcp:3000]
+killed pid 4182 (node) via SIGINT in 12ms [tcp:3000]
 
 $ garrote --dry-run --json :3000 :8080
 {"version":1,"command":"kill","status":"dry_run","dry_run":true,"results":[{"pid":4182,"ppid":4100,"name":"node","cmdline":"node server.js","ports":["tcp:3000"],"outcome":"would_kill","final_signal":null,"stages":[],"elapsed_ms":0,"error":null}],"skipped":[],"unmatched":[":8080"],"hidden_ports":[],"inaccessible_count":14}
@@ -31,100 +24,111 @@ $ garrote --dry-run --json :3000 :8080
 
 ## Install
 
-### Homebrew (macOS arm64 & Linux x86-64)
+Garrote is pre-alpha. Expect bugs. Prebuilt binaries support macOS 15+ arm64 and Linux x86-64.
+
+### Homebrew
 
 ```bash
 brew install hu553in/tap/garrote
 ```
 
-### Shell installer (SHA-256 verified)
+### Shell installer
 
 ```bash
-curl -fsSL https://garrote.hu553in.dev/install.sh | sh
+sh -c 'script=$(curl -fsSL https://garrote.hu553in.dev/install.sh) && sh -c "$script"'
 ```
 
-Installs to `~/.local/bin/garrote` (override with `GARROTE_INSTALL_DIR` or pin a release with
-`GARROTE_VERSION=v0.1.0`).
+The script checks the archive SHA-256 checksum and runs `garrote --version` before replacing
+`~/.local/bin/garrote`. Set `GARROTE_INSTALL_DIR` to change the path, or set
+`GARROTE_VERSION=vX.Y.Z` to pin a release. If `sudo` cannot find Garrote, use the full path to the
+installed binary.
 
-### Build from source (requires [Blood `v0.0.22`](https://github.com/anomalyco/blood))
+### Build from source
+
+Install Make, Clang, and the [Blood](https://blood-lang.org) version pinned in
+[package.blood](package.blood). On Linux, install `lld` for link-time optimization.
 
 ```bash
 git clone https://github.com/hu553in/garrote
 cd garrote
 blood pkg fetch
-BLOOD_CPU=generic blood build garrote.main --release -o garrote
+make build-blood
+./garrote --version
 ```
+
+Use `./garrote` in this directory or copy the binary to a directory on your `PATH` to run `garrote`
+from anywhere.
 
 ## Usage
 
 ```bash
 garrote :3000                          # free TCP port 3000 with --bleed escalation
-garrote node                           # kills immediately on 1 match; prompts on >1 (exits 4 in non-TTY without --yes)
-garrote --tree --yes node              # stop supervisor + respawned workers (parent-first SIGKILL)
-garrote list --ports                   # list listening sockets without lsof
-garrote --dry-run --json :3000 :8080   # structured v1 JSON plan for scripts and AI agents
-garrote -s HUP nginx                   # fire-and-forget reload signal without waiting
+garrote node                           # kill 1 match, or prompt on >1 (exit 4 in non-TTY without --yes)
+garrote --tree :3000                   # stop the listeners and their descendants
+garrote list --ports                   # list processes listening on TCP ports
+garrote --dry-run --json :3000 :8080   # structured v1 JSON plan for scripts and coding agents
+garrote -s HUP pid:12345               # send SIGHUP to a PID (e.g. nginx master) and exit without waiting
 ```
 
 ### Target syntax
 
-| Input                             | Meaning                                         |
-| --------------------------------- | ----------------------------------------------- |
-| `:3000`, `port:3000`, `tcp:3000`  | Processes listening on TCP port `3000`          |
-| `12345`, `pid:12345`              | Exact PID (`2..=2147483647`)                    |
-| `node`, `name:node`               | Case-insensitive substring on process name      |
-| `cmd:vite` (or `-f` / `--full`)   | Case-insensitive substring on full command line |
-| `/^node.*api$/`, `re:^node.*api$` | Regular expression on full command line         |
-| `garrote -- list`                 | Literal process named `list`                    |
+| Input                                          | Meaning                                                         |
+| ---------------------------------------------- | --------------------------------------------------------------- |
+| `:3000`, `port:3000`, `tcp:3000`               | Processes listening on TCP port `3000`                          |
+| `12345`, `pid:12345`                           | Exact PID from `2` to `2147483647`                              |
+| `node`, `name:node`                            | Case-insensitive substring on process name                      |
+| `cmd:vite`, or bare text with `-f` or `--full` | Case-insensitive substring on full command line                 |
+| `/^node.*api$/`, `re:^node.*api$`              | Regular expression on full command line                         |
+| `garrote -- list`, `garrote -9 -- list`        | Target `list` (name substring) instead of the `list` subcommand |
 
 ### Exit codes
 
-| Code  | Meaning                                                                                                                                                                                                   |
-| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`   | Success, `--dry-run` ok, TTY prompt canceled (`n`/`Ctrl-D`), `list` without targets, or partial multi-target match (warning on stderr)                                                                    |
-| `1`   | No matching targets found                                                                                                                                                                                 |
-| `2`   | Invalid CLI syntax, conflicting flags, invalid PID/port/regex/signal, or `--timeout` outside `100ms..24h` (under `--json`, emits `{"version":1,"command":"error","status":"invalid_args","error":"..."}`) |
-| `3`   | `EPERM`, hidden Linux root port (`sudo` needed), all targets blocked by guardrails, zombie process, or survived `SIGKILL`                                                                                 |
-| `4`   | Confirmation required for live runs in non-TTY mode or `--json` (ambiguous multiple matches without `--yes`; `--dry-run` bypasses confirmation)                                                           |
-| `130` | Interrupted by `Ctrl-C` (`SIGINT`)                                                                                                                                                                        |
+| Code  | Meaning                                                                                                    |
+| ----- | ---------------------------------------------------------------------------------------------------------- |
+| `0`   | Success, a clean dry run, or a canceled prompt. If some targets matched, missing ones produce a warning.   |
+| `1`   | No target matched.                                                                                         |
+| `2`   | Invalid arguments or conflicting flags.                                                                    |
+| `3`   | A target failed, all matches were skipped, or a targeted Linux port had a hidden PID. Includes I/O errors. |
+| `4`   | Confirmation required without a TTY or in JSON mode. No signals sent.                                      |
+| `130` | Interrupted by `Ctrl-C`.                                                                                   |
 
-Full CLI & JSON v1 reference for coding agents:
-[garrote.hu553in.dev/llms.txt](https://garrote.hu553in.dev/llms.txt) or
-`curl -H "Accept: text/markdown" https://garrote.hu553in.dev/`.
+If a name, command line, or regex matches several eligible processes, Garrote asks which ones to
+stop. Use `--dry-run` to preview them or `--yes` to confirm all. A port can match several listeners
+without prompting. With `-i --tree`, choosing all includes new descendants. Choosing numbers limits
+the operation to the selected rows.
+
+If the chain of parent processes is incomplete, Garrote blocks targets it cannot rule out as
+ancestors. On Linux, processes started after the oldest visible parent in the chain remain eligible.
+`garrote list --ports` can succeed with incomplete results. Check `hidden_ports` and
+`inaccessible_count` in JSON mode.
+
+See the [CLI and JSON v1 reference](https://garrote.hu553in.dev/index.md) for all flags, exit
+conditions, and examples. The site also serves that reference with `Accept: text/markdown` and lists
+its resources in [llms.txt](https://garrote.hu553in.dev/llms.txt).
 
 ## Benchmarks
 
-Measured on Apple M4 Pro (macOS 27.3.1, `blood 0.0.22`, `hyperfine 2.0.0`, `--warmup 5 --runs 50`,
-[bench/run.ts](bench/run.ts)):
-
-| Suite                                                                           | `garrote`                    | Baseline                                                                                   | Speedup                  |
-| ------------------------------------------------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------ | ------------------------ |
-| Port discovery (`garrote list :<port>`)                                         | **19.9 ms** (± 1.1 ms)       | 56.5 ms (`lsof -nP -i TCP:<port> -sTCP:LISTEN`) / 61.3 ms (`lsof -i`)                      | **2.84× / 3.08× faster** |
-| Port kill dispatch (`garrote -s TERM :<port>`, exit & re-bind verified per run) | **21.9 ms** (± 5.8 ms)       | 59.8 ms (`lsof -nP -ti TCP:<port> -sTCP:LISTEN -> kill (verified)`) / 59.0 ms (`lsof -ti`) | **2.73× / 2.70× faster** |
-| Cold start (`garrote --version`)                                                | **6.92 ms** (± 0.90 ms)      | —                                                                                          | —                        |
-| Release binary size (`BLOOD_CPU=generic`)                                       | **1.02 MiB** (`1,064,740` B) | —                                                                                          | —                        |
+[See measurements](https://garrote.hu553in.dev/#bench) for port discovery with `garrote list` and
+`lsof`, startup time, and binary size. These are local builds. [Results](bench/results.json) include
+the machine, tool versions, run counts, and timing statistics. To measure your own build, run
+`make bench` with `hyperfine` and `lsof` installed.
 
 ## Why Blood?
 
-`garrote` is built on pre-alpha Blood `v0.0.22` to stress-test the language on a real systems CLI:
+Blood's `service Platform` lets the tests supply a clock, process table, and terminal. They can
+simulate a PID changing hands between signals or a worker spawning during shutdown without starting
+real processes.
 
-- **`service Platform` (`needs` / `provide`):** OS syscalls, virtual sleep, interruptible TTY reads,
-  and monotonic clocks live behind one Blood service. All 39 unit, property (`pkg/verify`), and
-  engine tests run deterministically in milliseconds on `Platform.Fake` + `Stdio.Capture` without
-  spawning processes (backed by 12 live OS E2E tests in `tests/e2e.ts`).
-- **Minimal, leak-free FFI:** `ffi.symbols` exports only `["kill", "garrote_*"]` — portable
-  `c/posix_signal.c` for `sigaction`/`nanosleep`/`CLOCK_MONOTONIC`/atomic `pselect` on a private
-  `O_NONBLOCK` TTY descriptor and bounds-checked `c/macos_proc.c` for Apple `libproc` and
-  `KERN_PROCARGS2` (aligned by `PROC_FLAG_LP64`, rejecting front-truncated full-`KERN_ARGMAX`
-  buffers, and strictly bounded to `argc` so `envp` secrets never leak even when `argv[0]` is
-  empty). Linux parses `/proc` directly in Blood using `std.sys.Fs`.
+On Linux, Garrote reads `/proc` in Blood. On macOS, [a C shim](c/macos_proc.c) provides `sysctl`,
+`libproc` socket inspection, and `ttyname_r`.
 
 ## Development
 
-With [Blood `v0.0.22`](https://github.com/anomalyco/blood), Bun, Node.js matching `engines.node` in
-[site/package.json](site/package.json), and Homebrew installed, run the following to set up the
-checks and Git hooks (`hyperfine` is optional, for `make bench`; on Linux, install `clang`,
-`clang-format`, and `cppcheck` via your system package manager):
+Development requires [Blood](https://blood-lang.org) matching `toolchain` in
+[package.blood](package.blood), Bun, and Node.js matching `engines.node` in
+[site/package.json](site/package.json). On Linux, install `make`, `clang`, `lld`, `clang-format`,
+`cppcheck`, `shfmt`, `shellcheck`, `lefthook`, `actionlint`, and `cocogitto` via your package
+manager.
 
 ```bash
 brew install clang-format cppcheck shfmt shellcheck lefthook actionlint cocogitto
@@ -133,27 +137,27 @@ lefthook install
 make check
 ```
 
-Run `make check-fix` to apply supported fixes before the full check, or `make check-static`
-(`make check-static-fix`) for fast static checks without E2E tests or vulnerability audits. Run
-`make bench` to refresh measured benchmarks, or `bun --cwd site dev` to preview the TanStack Start
-site locally on port `4321`.
+- Run `make check-fix` to apply formatting and lint fixes before the full check.
+- Run `make check-static` or `make check-static-fix` for static checks without tests, site builds,
+  or vulnerability audits.
+- Run `bun --cwd site dev` to preview the site locally on port `4321`.
 
 ### Releases
 
-From a clean `main` checkout:
+Start from a clean `main` checkout.
 
 ```bash
 make release-patch
 # or make release-minor / make release-major
 ```
 
-`release-it` bumps the version across `package.blood`, `src/model.blood`, `src/engine_tests.blood`,
-`site/package.json`, and `site/src/data/meta.json`, commits `chore(release): vX.Y.Z`, and pushes the
-annotated tag. Pushing a `v*.*.*` tag triggers [CI](.github/workflows/ci.yml), which builds and
-tests macOS arm64 and Linux x64 binaries, publishes the GitHub Release with Conventional Commits
-notes and `SHA256SUMS.txt`, and opens a formula bump PR in
-[`hu553in/homebrew-tap`](https://github.com/hu553in/homebrew-tap) (requires the `HOMEBREW_TAP_TOKEN`
-Actions secret with **Contents** and **Pull requests** read/write access on that repo).
+`release-it` bumps the version across `package.blood`, `src/model.blood`, `site/package.json`, and
+`site/src/data/meta.json`, commits `chore(release): vX.Y.Z`, and pushes the annotated tag. Pushing a
+`v*.*.*` tag triggers [CI](.github/workflows/ci.yml) to build and test macOS arm64 and Linux x86-64
+binaries, then publish a GitHub Release with Conventional Commits notes and `SHA256SUMS.txt`. CI
+also opens a formula bump PR in [`hu553in/homebrew-tap`](https://github.com/hu553in/homebrew-tap),
+which requires a `HOMEBREW_TAP_TOKEN` secret with **Contents** and **Pull requests** write access on
+that repo.
 
 ## Deployment
 

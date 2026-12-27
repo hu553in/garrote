@@ -1,582 +1,404 @@
-namespace garrote;
+namespace garrote
 
-priv fn has_json_flag(args: Vec<str>) -> bool {
-    for a in args {
-        if a == "--" {
-            return false
-        }
-        if a == "--json" {
-            return true
-        }
-    }
-    false
+priv struct GarroteCliSpec {
+    spec: cli.Spec
+    kill_cmd: cli.CmdId
+    list_cmd: cli.CmdId
+    json_arg: cli.ArgId
 }
 
-priv fn cli_fail(msg: str, json: bool) -> CliError {
-    CliError { message: msg.clone(), json: json }
+priv struct ParseMsg {
+    message: str
 }
 
-priv fn is_all_ascii_digits(s: str) -> bool {
-    if s.len() == 0u64 {
-        return false
-    }
-    for i in 0u64..s.len() {
-        let b = std.text.byte(s, i)
-        if b < 48u8 || b > 57u8 {
-            return false
-        }
-    }
-    true
+priv fn parse_fail(msg: str) -> ParseMsg {
+    ParseMsg { message: msg.clone() }
 }
 
-pub fn parse_port_str(s: str) -> u16 fails { CliError } {
-    if !is_all_ascii_digits(s) {
-        fail cli_fail("invalid port '$s': expected 1..65535", false)
+priv fn build_cli_spec() -> GarroteCliSpec {
+    let spec = cli.root("garrote", "")
+    spec.version = VERSION
+    spec.error_style = .Compact { prefix: "" }
+
+    let json_arg = cli.arg(mut spec, cli.ROOT_CMD, "json", .Flag, cli.Attrs {
+        role: .Flag { long: "json" },
+        opts: cli.ArgOptions { prescan: true },
+    })
+    let _ = cli.arg(mut spec, cli.ROOT_CMD, "tree", .Flag, cli.Attrs {
+        role: .Flag { short: "t", long: "tree" },
+    })
+    let _ = cli.arg(mut spec, cli.ROOT_CMD, "full", .Flag, cli.Attrs {
+        role: .Flag { short: "f", long: "full" },
+    })
+
+    let kill_cmd = cli.default_sub(mut spec, cli.ROOT_CMD, "")
+    let _ = cli.arg(mut spec, kill_cmd, "bleed", .Flag, cli.Attrs {
+        role: .Flag { long: "bleed" },
+        opts: cli.ArgOptions { conflicts: ["force", "signal"] },
+    })
+    let _ = cli.arg(mut spec, kill_cmd, "force", .Flag, cli.Attrs {
+        role: .Flag { short: "9", long: "force" },
+        opts: cli.ArgOptions { conflicts: ["bleed", "signal", "timeout"] },
+    })
+    let _ = cli.arg(mut spec, kill_cmd, "signal", .Maybe, cli.Attrs {
+        role: .Option { short: "s", long: "signal", value_name: "SIG" },
+        opts: cli.ArgOptions { conflicts: ["bleed", "force", "timeout"], allow_hyphen_values: true },
+    })
+    let _ = cli.arg(mut spec, kill_cmd, "timeout", .Maybe, cli.Attrs {
+        role: .Option { long: "timeout", value_name: "DUR" },
+        opts: cli.ArgOptions { conflicts: ["force", "signal"] },
+    })
+    let _ = cli.arg(mut spec, kill_cmd, "yes", .Flag, cli.Attrs {
+        role: .Flag { short: "y", long: "yes" },
+        opts: cli.ArgOptions { conflicts: ["interactive"] },
+    })
+    let _ = cli.arg(mut spec, kill_cmd, "interactive", .Flag, cli.Attrs {
+        role: .Flag { short: "i", long: "interactive" },
+        opts: cli.ArgOptions { conflicts: ["yes"] },
+    })
+    let _ = cli.arg(mut spec, kill_cmd, "dry_run", .Flag, cli.Attrs {
+        role: .Flag { short: "n", long: "dry-run" },
+    })
+    let _ = cli.arg(mut spec, kill_cmd, "quiet", .Flag, cli.Attrs {
+        role: .Flag { short: "q", long: "quiet" },
+    })
+    let _ = cli.arg(mut spec, kill_cmd, "targets", .Many, cli.Attrs {
+        role: .Positional { value_name: "TARGET" },
+    })
+
+    let list_cmd = cli.sub(mut spec, cli.ROOT_CMD, "list", "")
+    let _ = cli.arg(mut spec, list_cmd, "ports", .Flag, cli.Attrs {
+        role: .Flag { long: "ports" },
+    })
+    let _ = cli.arg(mut spec, list_cmd, "targets", .Many, cli.Attrs {
+        role: .Positional { value_name: "TARGET" },
+    })
+
+    GarroteCliSpec {
+        spec: spec,
+        kill_cmd: kill_cmd,
+        list_cmd: list_cmd,
+        json_arg: json_arg,
+    }
+}
+
+priv fn max_timeout_err(raw: view str) -> ParseMsg {
+    parse_fail("timeout '$raw' exceeds maximum 24h (${MAX_TIMEOUT_MS}ms)")
+}
+
+priv fn invalid_timeout_err(raw: view str) -> ParseMsg {
+    parse_fail("invalid timeout '$raw': use units ms, s, m, or h, such as 500ms, 1.5s, 1m, or 1h")
+}
+
+priv fn has_flag(m: cli.Matches, cmd: cli.CmdId, name: str) -> bool {
+    cli.count_hits(m, cmd, name) > 0u64
+}
+
+priv fn first_text(m: cli.Matches, cmd: cli.CmdId, name: str) -> Option<str> {
+    cli.texts(m, cmd, name).get_cloned(0u64)
+}
+
+priv fn parse_port_str(s: view str) -> u16 fails { ParseMsg } {
+    if !is_ascii_digits(s) {
+        fail parse_fail("invalid port '$s': expected 1..65535")
     }
     let val = try {
-        std.text.parse_u64(s)?
+        std.num.parse_u16(s)?
     } catch {
-        std.Malformed { .. } => fail cli_fail("invalid port '$s': expected 1..65535", false),
-        std.Overflow {} => fail cli_fail("invalid port '$s': expected 1..65535", false),
+        std.Malformed { .. } => fail parse_fail("invalid port '$s': expected 1..65535"),
+        std.Overflow {} => fail parse_fail("invalid port '$s': out of range 1..65535"),
     }
-    if val < 1u64 || val > 65535u64 {
-        fail cli_fail("invalid port '$s': out of range 1..65535", false)
+    if val < 1u16 {
+        fail parse_fail("invalid port '$s': out of range 1..65535")
     }
-    val.to_u16()
+    val
 }
 
-pub fn parse_pid_str(s: str) -> i32 fails { CliError } {
-    if s.len() == 0u64 {
-        fail cli_fail("invalid pid: empty", false)
+priv fn parse_pid_str(s: view str) -> i32 fails { ParseMsg } {
+    if s.is_empty() {
+        fail parse_fail("invalid pid: expected integer $MIN_PID..$MAX_PID")
+    }
+    if !is_ascii_digits(s) {
+        fail parse_fail("invalid pid '$s': expected integer $MIN_PID..$MAX_PID")
     }
     let val = try {
-        std.text.parse_i64(s)?
+        std.num.parse_i32(s)?
     } catch {
-        std.Malformed { .. } => fail cli_fail("invalid pid '$s': expected integer 2..2147483647", false),
-        std.Overflow {} => fail cli_fail("invalid pid '$s': out of range 2..2147483647", false),
+        std.Malformed { .. } => fail parse_fail("invalid pid '$s': expected integer $MIN_PID..$MAX_PID"),
+        std.Overflow {} => fail parse_fail("invalid pid '$s': out of range $MIN_PID..$MAX_PID"),
     }
-    if val < MIN_PID || val > MAX_PID {
-        fail cli_fail("refused pid '$s': must be in range 2..2147483647", false)
+    if val < MIN_PID {
+        fail parse_fail("refused pid '$s': must be in range $MIN_PID..$MAX_PID")
     }
-    val.to_i32()
+    val
 }
 
-pub fn canonical_signal_name(sig_num: i32) -> str {
-    if sig_num == std.sys.Signal.number(.Hup) {
-        return "SIGHUP"
+priv fn parse_signal_str(raw: str) -> i32 fails { ParseMsg } {
+    if raw.is_empty() {
+        fail parse_fail("missing signal value: expected INT, TERM, KILL, HUP, QUIT, USR1, USR2, or 1..31")
     }
-    if sig_num == std.sys.Signal.number(.Int) {
-        return "SIGINT"
-    }
-    if sig_num == std.sys.Signal.number(.Quit) {
-        return "SIGQUIT"
-    }
-    if sig_num == std.sys.SIGKILL {
-        return "SIGKILL"
-    }
-    if sig_num == std.sys.Signal.number(.Term) {
-        return "SIGTERM"
-    }
-    if sig_num == std.sys.Signal.number(.Usr1) {
-        return "SIGUSR1"
-    }
-    if sig_num == std.sys.Signal.number(.Usr2) {
-        return "SIGUSR2"
-    }
-    "SIG$sig_num"
-}
-
-pub fn parse_signal_str(raw: str) -> (i32, str) fails { CliError } {
-    if raw.len() == 0u64 {
-        fail cli_fail("missing signal value", false)
-    }
-    if is_all_ascii_digits(raw) {
+    if is_ascii_digits(raw) {
         let num = try {
             std.text.parse_u64(raw)?
         } catch {
-            std.Malformed { .. } => fail cli_fail("invalid signal '$raw'", false),
-            std.Overflow {} => fail cli_fail("invalid signal '$raw': expected 1..31", false),
+            std.Malformed { .. } => fail parse_fail(
+                "invalid signal '$raw': expected INT, TERM, KILL, HUP, QUIT, USR1, USR2, or 1..31",
+            ),
+            std.Overflow {} => fail parse_fail("invalid signal '$raw': expected 1..31"),
         }
         if num < 1u64 || num > 31u64 {
-            fail cli_fail("invalid signal '$raw': numeric signal must be 1..31", false)
+            fail parse_fail("invalid signal '$raw': numeric signal must be 1..31")
         }
-        let n = num.to_i32()
-        return (n, canonical_signal_name(n))
+        return num.to_i32()
     }
     let upper = std.text.ascii_upper_str(raw)
-    let stripped = try {
-        std.text.strip_prefix(upper, "SIG")?
+    let stripped: view str = strip_prefix_view(upper, "SIG") ?? upper
+    match stripped {
+        "INT" => std.sys.Signal.number(.Int),
+        "TERM" => std.sys.Signal.number(.Term),
+        "KILL" => std.sys.SIGKILL,
+        "HUP" => std.sys.Signal.number(.Hup),
+        "QUIT" => std.sys.Signal.number(.Quit),
+        "USR1" => std.sys.Signal.number(.Usr1),
+        "USR2" => std.sys.Signal.number(.Usr2),
+        _ => fail parse_fail(
+            "invalid signal '$raw': expected INT, TERM, KILL, HUP, QUIT, USR1, USR2, or 1..31",
+        ),
+    }
+}
+
+priv fn parse_timeout_u64(raw: view str, digits: view str) -> u64 fails { ParseMsg } {
+    if !is_ascii_digits(digits) {
+        fail invalid_timeout_err(raw)
+    }
+    try {
+        std.text.parse_u64(digits)?
     } catch {
-        std.NotFound {} => upper,
+        std.Malformed { .. } => fail invalid_timeout_err(raw),
+        std.Overflow {} => fail max_timeout_err(raw),
     }
-    if stripped == "INT" {
-        return (std.sys.Signal.number(.Int), "SIGINT")
-    }
-    if stripped == "TERM" {
-        return (std.sys.Signal.number(.Term), "SIGTERM")
-    }
-    if stripped == "KILL" {
-        return (std.sys.SIGKILL, "SIGKILL")
-    }
-    if stripped == "HUP" {
-        return (std.sys.Signal.number(.Hup), "SIGHUP")
-    }
-    if stripped == "QUIT" {
-        return (std.sys.Signal.number(.Quit), "SIGQUIT")
-    }
-    if stripped == "USR1" {
-        return (std.sys.Signal.number(.Usr1), "SIGUSR1")
-    }
-    if stripped == "USR2" {
-        return (std.sys.Signal.number(.Usr2), "SIGUSR2")
-    }
-    fail cli_fail("invalid signal '$raw': expected INT, TERM, KILL, HUP, QUIT, USR1, USR2, or 1..31", false)
 }
 
 priv fn parse_scaled_duration_ms(
-    raw: str,
-    num_str: str,
+    raw: view str,
+    num_str: view str,
     unit_ms: u64,
-    max_whole: u64,
-) -> u64 fails { CliError } {
-    if num_str.len() == 0u64 {
-        fail cli_fail("invalid timeout '$raw'", false)
+) -> u64 fails { ParseMsg } {
+    let max_whole = MAX_TIMEOUT_MS / unit_ms
+    if num_str.is_empty() {
+        fail invalid_timeout_err(raw)
     }
-    let split_opt: Option<std.text.Pair> = try {
-        .Some(std.text.split_once(num_str, ".")?)
-    } catch {
-        std.NotFound {} => .None,
+    let split_opt: Option<std.text.Pair> = (try std.text.split_once(num_str, ".")).ok()
+    let (whole_str, frac_opt): (str, Option<str>) = match split_opt {
+        .None => (num_str.to_owned(), .None),
+        .Some(pair) => (pair.before.clone(), .Some(pair.after.clone())),
     }
-    match split_opt {
-        .None => {
-            if !is_all_ascii_digits(num_str) {
-                fail cli_fail("invalid timeout '$raw': expected e.g. 500ms, 4s, 1m, or 1h", false)
-            }
-            let whole = try {
-                std.text.parse_u64(num_str)?
-            } catch {
-                std.Malformed { .. } => fail cli_fail("invalid timeout '$raw'", false),
-                std.Overflow {} => fail cli_fail("timeout '$raw' is too large", false),
-            }
-            if whole > max_whole {
-                fail cli_fail("timeout '$raw' exceeds maximum 86400s (86400000ms)", false)
-            }
-            whole * unit_ms
-        },
-        .Some(pair) => {
-            if !is_all_ascii_digits(pair.before) || !is_all_ascii_digits(pair.after) {
-                fail cli_fail("invalid timeout '$raw': expected e.g. 1.5s, 500ms, 1.5m, or 0.5h", false)
-            }
-            let whole = try {
-                std.text.parse_u64(pair.before)?
-            } catch {
-                std.Malformed { .. } => fail cli_fail("invalid timeout '$raw'", false),
-                std.Overflow {} => fail cli_fail("timeout '$raw' is too large", false),
-            }
-            if whole > max_whole {
-                fail cli_fail("timeout '$raw' exceeds maximum 86400s (86400000ms)", false)
-            }
-            let has_nonzero_after = for i in 0u64..pair.after.len() {
-                if std.text.byte(pair.after, i) != 48u8 {
-                    break true
-                }
-            } else {
-                false
-            }
-            if whole == max_whole && has_nonzero_after {
-                fail cli_fail("timeout '$raw' exceeds maximum 86400s (86400000ms)", false)
-            }
-            let frac_val: u64 = 0u64
-            let scale: u64 = 1u64
-            let flen = if pair.after.len() < 9u64 { pair.after.len() } else { 9u64 }
-            for i in 0u64..flen {
-                let digit = (std.text.byte(pair.after, i) - 48u8).to_u64()
-                frac_val = frac_val * 10u64 + digit
-                scale = scale * 10u64
-            }
-            whole * unit_ms + (frac_val * unit_ms) / scale
-        },
+    let whole = parse_timeout_u64(raw, whole_str)?
+    if whole > max_whole {
+        fail max_timeout_err(raw)
     }
+    let .Some(after) = frac_opt else {
+        return whole * unit_ms
+    }
+    let after_bytes: [u8] = after
+    if !is_ascii_digits(after_bytes) {
+        fail invalid_timeout_err(raw)
+    }
+    if whole == max_whole && std.slice.any(after_bytes, { b => b != '0' }) {
+        fail max_timeout_err(raw)
+    }
+    let frac_ms: u64 = 0u64
+    let i = after_bytes.len()
+    while i > 0u64 {
+        i -= 1u64
+        let digit = (after_bytes[i] - '0').to_u64()
+        frac_ms = (digit * unit_ms + frac_ms) / 10u64
+    }
+    whole * unit_ms + frac_ms
 }
 
-pub fn parse_duration_ms(raw: str) -> u64 fails { CliError } {
-    if raw.len() == 0u64 {
-        fail cli_fail("empty timeout value", false)
+priv fn parse_duration_ms(raw: view str) -> u64 fails { ParseMsg } {
+    if raw.is_empty() {
+        fail invalid_timeout_err(raw)
     }
-    let ms: u64 = if std.text.ends_with(raw, "ms") {
-        let num_str = raw[..raw.len() - 2u64]
-        if !is_all_ascii_digits(num_str) {
-            fail cli_fail("invalid timeout '$raw': expected e.g. 500ms, 4s, 1m, or 1h", false)
-        }
-        try {
-            std.text.parse_u64(num_str)?
-        } catch {
-            std.Malformed { .. } => fail cli_fail("invalid timeout '$raw'", false),
-            std.Overflow {} => fail cli_fail("timeout '$raw' is too large", false),
-        }
-    } else if std.text.ends_with(raw, "s") {
-        parse_scaled_duration_ms(raw, raw[..raw.len() - 1u64], 1000u64, 86400u64)?
-    } else if std.text.ends_with(raw, "m") {
-        parse_scaled_duration_ms(raw, raw[..raw.len() - 1u64], 60000u64, 1440u64)?
-    } else if std.text.ends_with(raw, "h") {
-        parse_scaled_duration_ms(raw, raw[..raw.len() - 1u64], 3600000u64, 24u64)?
+    let ms: u64 = if strip_suffix_view(raw, "ms") is .Some(num_str) {
+        parse_timeout_u64(raw, num_str)?
+    } else if strip_suffix_view(raw, "s") is .Some(num_str) {
+        parse_scaled_duration_ms(raw, num_str, 1000u64)?
+    } else if strip_suffix_view(raw, "m") is .Some(num_str) {
+        parse_scaled_duration_ms(raw, num_str, 60000u64)?
+    } else if strip_suffix_view(raw, "h") is .Some(num_str) {
+        parse_scaled_duration_ms(raw, num_str, 3600000u64)?
     } else {
-        fail cli_fail("invalid timeout '$raw': specify units 'ms', 's', 'm', or 'h' (e.g. 500ms, 4s, 1m)", false)
+        fail invalid_timeout_err(raw)
     }
     if ms < MIN_TIMEOUT_MS {
-        fail cli_fail("timeout '$raw' must be at least 100ms", false)
+        fail parse_fail("timeout '$raw' must be at least ${MIN_TIMEOUT_MS}ms")
     }
     if ms > MAX_TIMEOUT_MS {
-        fail cli_fail("timeout '$raw' exceeds maximum 86400s (86400000ms)", false)
+        fail max_timeout_err(raw)
     }
     ms
 }
 
-priv fn validate_regex(pat: str) fails { CliError } {
-    if pat.len() == 0u64 {
-        fail cli_fail("empty regex pattern", false)
+priv fn validate_regex(pat: view str) fails { ParseMsg } {
+    if pat.is_empty() {
+        fail parse_fail("empty regex pattern")
     }
     try {
         let _ = regex.Matcher.compile(pat, regex.CompileOptions {})?
     } catch {
-        regex.Refused { why, .. } => fail cli_fail("invalid regex '$pat': $why", false),
+        regex.Refused { why, .. } => fail parse_fail("invalid regex '$pat': $why"),
     }
 }
 
-pub fn parse_target(raw: str, full: bool) -> TargetSpec fails { CliError } {
-    if raw.len() == 0u64 {
-        fail cli_fail("empty target", false)
+priv fn parse_target(raw: str, full: bool) -> TargetSpec fails { ParseMsg } {
+    if raw.is_empty() {
+        fail parse_fail("empty target")
     }
-    if std.text.starts_with(raw, "port:") {
-        let p = parse_port_str(raw[5u64..])?
-        return TargetSpec { raw: raw.clone(), target: .Port(p) }
-    }
-    if std.text.starts_with(raw, "tcp:") {
-        let p = parse_port_str(raw[4u64..])?
-        return TargetSpec { raw: raw.clone(), target: .Tcp(p) }
-    }
-    if std.text.starts_with(raw, "udp:") {
-        fail cli_fail("udp: targets are not supported in v0.1 (planned for v0.1.1)", false)
-    }
-    if std.text.starts_with(raw, "pid:") {
-        let pid = parse_pid_str(raw[4u64..])?
-        return TargetSpec { raw: raw.clone(), target: .Pid(pid) }
-    }
-    if std.text.starts_with(raw, "name:") {
-        let s = raw[5u64..]
-        if s.len() == 0u64 {
-            fail cli_fail("empty name: target", false)
+    let target: Target = if strip_prefix_view(raw, "port:") is .Some(rest) {
+        .Port(parse_port_str(rest)?)
+    } else if strip_prefix_view(raw, "tcp:") is .Some(rest) {
+        .Port(parse_port_str(rest)?)
+    } else if raw.starts_with("udp:") {
+        fail parse_fail("udp: targets are not supported. Use tcp: or :<port> for TCP listeners.")
+    } else if strip_prefix_view(raw, "pid:") is .Some(rest) {
+        .Pid(parse_pid_str(rest)?)
+    } else if strip_prefix_view(raw, "name:") is .Some(rest) {
+        if rest.is_empty() {
+            fail parse_fail("empty name: target")
         }
-        return TargetSpec { raw: raw.clone(), target: .Name(s.clone()) }
-    }
-    if std.text.starts_with(raw, "cmd:") {
-        let s = raw[4u64..]
-        if s.len() == 0u64 {
-            fail cli_fail("empty cmd: target", false)
+        .Name(rest.to_owned())
+    } else if strip_prefix_view(raw, "cmd:") is .Some(rest) {
+        if rest.is_empty() {
+            fail parse_fail("empty cmd: target")
         }
-        return TargetSpec { raw: raw.clone(), target: .Cmd(s.clone()) }
-    }
-    if std.text.starts_with(raw, "re:") {
-        let pat = raw[3u64..]
+        .Cmd(rest.to_owned())
+    } else if strip_prefix_view(raw, "re:") is .Some(pat) {
         validate_regex(pat)?
-        return TargetSpec { raw: raw.clone(), target: .Regex(pat.clone()) }
-    }
-    if std.text.starts_with(raw, ":") {
-        let p = parse_port_str(raw[1u64..])?
-        return TargetSpec { raw: raw.clone(), target: .Port(p) }
-    }
-    if is_all_ascii_digits(raw) {
-        let pid = parse_pid_str(raw)?
-        return TargetSpec { raw: raw.clone(), target: .Pid(pid) }
-    }
-    if raw.len() >= 2u64 && std.text.starts_with(raw, "/") && std.text.ends_with(raw, "/") {
-        let pat = raw[1u64..raw.len() - 1u64]
+        .Regex(pat.to_owned())
+    } else if strip_prefix_view(raw, ":") is .Some(rest) {
+        .Port(parse_port_str(rest)?)
+    } else if is_ascii_digits(raw) {
+        .Pid(parse_pid_str(raw)?)
+    } else if raw.len() >= 2u64 && raw.starts_with("/") && raw.ends_with("/") {
+        let pat: view str = raw[1u64..raw.len() - 1u64]
         validate_regex(pat)?
-        return TargetSpec { raw: raw.clone(), target: .Regex(pat.clone()) }
+        .Regex(pat.to_owned())
+    } else if full {
+        .Cmd(raw.clone())
+    } else {
+        .Name(raw.clone())
     }
-    if full {
-        return TargetSpec { raw: raw.clone(), target: .Cmd(raw.clone()) }
-    }
-    TargetSpec { raw: raw.clone(), target: .Name(raw.clone()) }
+    TargetSpec { raw: raw.clone(), target: target }
 }
 
-pub fn parse_args(args: Vec<str>) -> Command fails { CliError } {
-    if args.len() == 0u64 {
-        return .EmptyArgs
-    }
-    let want_json = has_json_flag(args)
-    try {
-        parse_args_inner(args)?
-    } catch {
-        CliError { message, .. } => fail CliError { message: message, json: want_json },
-    }
-}
-
-priv fn parse_args_inner(args: Vec<str>) -> Command fails { CliError } {
-    let is_list = false
-    let seen_kill_only = false
-    let after_dd = false
-
-    let explicit_bleed = false
-    let force = false
-    let signal_opt: Option<(i32, str)> = .None
-    let timeout_opt: Option<u64> = .None
-    let tree = false
-    let full = false
-    let yes = false
-    let interactive = false
-    let dry_run = false
-    let json = false
-    let quiet = false
-    let ports_only = false
-    let raw_targets: Vec<str> = []
-
-    let idx: u64 = 0u64
-    while idx < args.len() {
-        let arg = args[idx]
-        idx = idx + 1u64
-
-        if after_dd {
-            raw_targets.push(arg.clone())
-            continue
-        }
-        if arg == "--" {
-            after_dd = true
-            continue
-        }
-        if arg == "-h" || arg == "--help" {
-            return .Help
-        }
-        if arg == "-V" || arg == "--version" {
-            return .Version
-        }
-        if arg == "--all-states" {
-            fail cli_fail("--all-states is not supported in v0.1 (planned for v0.1.1)", false)
-        }
-        if arg == "--ports" {
-            ports_only = true
-            continue
-        }
-        if arg == "-t" || arg == "--tree" {
-            tree = true
-            continue
-        }
-        if arg == "-f" || arg == "--full" {
-            full = true
-            continue
-        }
-        if arg == "--json" {
-            json = true
-            continue
-        }
-        if arg == "--bleed" {
-            if is_list {
-                fail cli_fail("--bleed is not valid with 'list'", false)
-            }
-            seen_kill_only = true
-            explicit_bleed = true
-            continue
-        }
-        if arg == "-9" || arg == "--force" {
-            if is_list {
-                fail cli_fail("$arg is not valid with 'list'", false)
-            }
-            seen_kill_only = true
-            force = true
-            continue
-        }
-        if arg == "-y" || arg == "--yes" {
-            if is_list {
-                fail cli_fail("$arg is not valid with 'list'", false)
-            }
-            seen_kill_only = true
-            yes = true
-            continue
-        }
-        if arg == "-i" || arg == "--interactive" {
-            if is_list {
-                fail cli_fail("$arg is not valid with 'list'", false)
-            }
-            seen_kill_only = true
-            interactive = true
-            continue
-        }
-        if arg == "-n" || arg == "--dry-run" {
-            if is_list {
-                fail cli_fail("$arg is not valid with 'list'", false)
-            }
-            seen_kill_only = true
-            dry_run = true
-            continue
-        }
-        if arg == "-q" || arg == "--quiet" {
-            if is_list {
-                fail cli_fail("$arg is not valid with 'list'", false)
-            }
-            seen_kill_only = true
-            quiet = true
-            continue
-        }
-        if arg == "-s" || arg == "--signal" {
-            if is_list {
-                fail cli_fail("$arg is not valid with 'list'", false)
-            }
-            if idx >= args.len() {
-                fail cli_fail("$arg requires a signal argument", false)
-            }
-            let val = args[idx]
-            idx = idx + 1u64
-            seen_kill_only = true
-            signal_opt = .Some(parse_signal_str(val)?)
-            continue
-        }
-        if std.text.starts_with(arg, "--signal=") {
-            if is_list {
-                fail cli_fail("--signal is not valid with 'list'", false)
-            }
-            seen_kill_only = true
-            signal_opt = .Some(parse_signal_str(arg[9u64..])?)
-            continue
-        }
-        if arg == "--timeout" {
-            if is_list {
-                fail cli_fail("--timeout is not valid with 'list'", false)
-            }
-            if idx >= args.len() {
-                fail cli_fail("--timeout requires a duration argument", false)
-            }
-            let val = args[idx]
-            idx = idx + 1u64
-            seen_kill_only = true
-            timeout_opt = .Some(parse_duration_ms(val)?)
-            continue
-        }
-        if std.text.starts_with(arg, "--timeout=") {
-            if is_list {
-                fail cli_fail("--timeout is not valid with 'list'", false)
-            }
-            seen_kill_only = true
-            timeout_opt = .Some(parse_duration_ms(arg[10u64..])?)
-            continue
-        }
-        if std.text.starts_with(arg, "--") {
-            fail cli_fail("unknown option '$arg'", false)
-        }
-        if std.text.starts_with(arg, "-") && arg.len() > 1u64 {
-            for ci in 1u64..arg.len() {
-                let ch = std.text.byte(arg, ci)
-                if ch == 57u8 {
-                    if is_list {
-                        fail cli_fail("-9 is not valid with 'list'", false)
-                    }
-                    seen_kill_only = true
-                    force = true
-                } else if ch == 116u8 {
-                    tree = true
-                } else if ch == 102u8 {
-                    full = true
-                } else if ch == 121u8 {
-                    if is_list {
-                        fail cli_fail("-y is not valid with 'list'", false)
-                    }
-                    seen_kill_only = true
-                    yes = true
-                } else if ch == 105u8 {
-                    if is_list {
-                        fail cli_fail("-i is not valid with 'list'", false)
-                    }
-                    seen_kill_only = true
-                    interactive = true
-                } else if ch == 110u8 {
-                    if is_list {
-                        fail cli_fail("-n is not valid with 'list'", false)
-                    }
-                    seen_kill_only = true
-                    dry_run = true
-                } else if ch == 113u8 {
-                    if is_list {
-                        fail cli_fail("-q is not valid with 'list'", false)
-                    }
-                    seen_kill_only = true
-                    quiet = true
-                } else if ch == 104u8 {
-                    return .Help
-                } else if ch == 86u8 {
-                    return .Version
-                } else {
-                    fail cli_fail("unknown option '$arg'", false)
-                }
-            }
-            continue
-        }
-        if !is_list && !seen_kill_only && raw_targets.len() == 0u64 && arg == "list" {
-            is_list = true
-            continue
-        }
-        raw_targets.push(arg.clone())
-    }
-
-    let targets: Vec<TargetSpec> = []
+priv fn parse_targets(raw_targets: Vec<str>, full: bool) -> Vec<TargetSpec> fails { ParseMsg } {
+    let targets: Vec<TargetSpec> = Vec.with_capacity(raw_targets.len())
     for raw in raw_targets {
         targets.push(parse_target(raw, full)?)
     }
+    targets
+}
 
-    if is_list {
-        return .List(ListOpts {
-            ports_only: ports_only,
+priv fn format_cli_usage_error(msg: str) -> str {
+    let trimmed = msg.trim()
+    if !trimmed.is_empty() {
+        trimmed
+    } else {
+        "invalid command-line arguments"
+    }
+}
+
+pub fn parse_args(args: Vec<str>) -> Command fails { CliError } {
+    if args.is_empty() {
+        return .EmptyArgs
+    }
+    let cfg = build_cli_spec()
+    let pre_hits = cli.prescan(cfg.spec, args.view_of())
+    let want_json = pre_hits.any { h => h.arg == cfg.json_arg }
+
+    let m = try {
+        cli.matches(move cfg.spec, args)?
+    } catch {
+        cli.Usage { kind: .Help { .. }, .. } => return .Help,
+        cli.Usage { kind: .Version, .. } => return .Version,
+        cli.Usage { kind: .Completion { .. }, .. } => fail CliError {
+            message: "unsupported option '--completions'",
+            json: want_json,
+        },
+        cli.Usage { message, .. } => fail CliError {
+            message: format_cli_usage_error(message),
+            json: want_json,
+        },
+    }
+
+    let json = has_flag(m, cli.ROOT_CMD, "json")
+    let tree = has_flag(m, cli.ROOT_CMD, "tree")
+    let full = has_flag(m, cli.ROOT_CMD, "full")
+
+    try {
+        let sub = cli.chosen(m, cli.ROOT_CMD)
+        if sub == cfg.list_cmd {
+            let ports_only = has_flag(m, cfg.list_cmd, "ports")
+            let targets = parse_targets(cli.texts(m, cfg.list_cmd, "targets"), full)?
+            return .List(ListOpts {
+                ports_only: ports_only,
+                tree: tree,
+                full: full,
+                json: json,
+                targets: targets,
+            })
+        }
+
+        let force = has_flag(m, cfg.kill_cmd, "force")
+        let yes = has_flag(m, cfg.kill_cmd, "yes")
+        let interactive = has_flag(m, cfg.kill_cmd, "interactive")
+        let dry_run = has_flag(m, cfg.kill_cmd, "dry_run")
+        let quiet = has_flag(m, cfg.kill_cmd, "quiet")
+        if json && interactive {
+            fail parse_fail("--json cannot be combined with --interactive (-i)")
+        }
+        if json && quiet {
+            fail parse_fail("--json cannot be combined with --quiet (-q)")
+        }
+
+        let signal_opt: Option<i32> = match first_text(m, cfg.kill_cmd, "signal") {
+            .Some(raw_sig) => .Some(parse_signal_str(raw_sig)?),
+            .None => .None,
+        }
+        let timeout_opt: Option<u64> = match first_text(m, cfg.kill_cmd, "timeout") {
+            .Some(raw_dur) => .Some(parse_duration_ms(raw_dur)?),
+            .None => .None,
+        }
+
+        let targets = parse_targets(cli.texts(m, cfg.kill_cmd, "targets"), full)?
+        if targets.is_empty() {
+            fail parse_fail(
+                "missing target: pass a port (:3000), PID, or name, or run 'garrote list --ports'",
+            )
+        }
+
+        let policy: KillPolicy = if force {
+            .Force
+        } else if signal_opt is .Some(sig_num) {
+            .SingleSignal(sig_num)
+        } else {
+            .Bleed(timeout_opt ?? DEFAULT_TIMEOUT_MS)
+        }
+
+        .Kill(KillOpts {
+            policy: policy,
             tree: tree,
             full: full,
+            yes: yes,
+            interactive: interactive,
+            dry_run: dry_run,
             json: json,
+            quiet: quiet,
             targets: targets,
         })
+    } catch {
+        ParseMsg { message } => fail CliError { message: message, json: json },
     }
-
-    if ports_only {
-        fail cli_fail("--ports is only valid with 'garrote list'", false)
-    }
-    if force && signal_opt.is_some() {
-        fail cli_fail("--force (-9) cannot be combined with --signal (-s)", false)
-    }
-    if explicit_bleed && force {
-        fail cli_fail("--bleed cannot be combined with --force (-9)", false)
-    }
-    if explicit_bleed && signal_opt.is_some() {
-        fail cli_fail("--bleed cannot be combined with --signal (-s)", false)
-    }
-    if timeout_opt.is_some() && signal_opt.is_some() {
-        fail cli_fail("--timeout cannot be combined with --signal (-s)", false)
-    }
-    if yes && interactive {
-        fail cli_fail("--yes (-y) cannot be combined with --interactive (-i)", false)
-    }
-    if json && interactive {
-        fail cli_fail("--json cannot be combined with --interactive (-i)", false)
-    }
-    if json && quiet {
-        fail cli_fail("--json cannot be combined with --quiet (-q)", false)
-    }
-    if targets.len() == 0u64 {
-        fail cli_fail("missing target: pass a port (:3000), pid, name, or 'garrote list --ports'", false)
-    }
-
-    let policy: KillPolicy = if force {
-        .Force
-    } else if signal_opt is .Some(pair) {
-        .SingleSignal { sig_num: pair.0, sig_name: pair.1 }
-    } else {
-        let timeout_ms = timeout_opt ?? DEFAULT_TIMEOUT_MS
-        .Bleed(timeout_ms)
-    }
-
-    .Kill(KillOpts {
-        policy: policy,
-        tree: tree,
-        full: full,
-        yes: yes,
-        interactive: interactive,
-        dry_run: dry_run,
-        json: json,
-        quiet: quiet,
-        targets: targets,
-    })
 }

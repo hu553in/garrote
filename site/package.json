@@ -14,13 +14,12 @@
     "check:fix": "bun lint:fix && bun check:all",
     "check:static": "bun sync:check && bun lint && bun check && knip",
     "check:static:fix": "bun lint:fix && bun check:static",
-    "check:types": "bun check",
     "check:vulns": "bun audit --prod --audit-level=high",
     "deploy": "bun run build && cf deploy --prebuilt",
     "deps:yolo": "bun update -i --minimum-release-age=0 && rm bun.lock && bun i --minimum-release-age=0 && bun dedupe --check",
     "dev": "vite dev --port 4321",
-    "lint": "bun fmt --check && bun lint --no-script --max-warnings 0 && stylelint --max-warnings 0 --ignore-path ../.gitignore 'src/**/*.css'",
-    "lint:fix": "bun sync && bun lint --no-script --max-warnings 0 --fix && stylelint --max-warnings 0 --fix --ignore-path ../.gitignore 'src/**/*.css' && bun fmt",
+    "lint": "bun fmt --check && bun lint --no-script --max-warnings 0",
+    "lint:fix": "bun lint --no-script --max-warnings 0 --fix && bun fmt",
     "prebuild": "bun sync",
     "predev": "bun sync",
     "start": "vite preview --port 4321",
@@ -36,6 +35,7 @@
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.2.3",
+    "@tailwindcss/postcss": "^4.3.5",
     "@types/bun": "^1.5.0",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
@@ -43,8 +43,7 @@
     "@vitejs/plugin-react": "^6.4.0",
     "cf": "^1.4.0",
     "knip": "^6.58.0",
-    "stylelint": "^18.2.0",
-    "stylelint-config-standard": "^41.1.0",
+    "tailwindcss": "^4.3.5",
     "vite": "^8.4.6"
   },
   "engines": {

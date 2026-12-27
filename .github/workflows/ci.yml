@@ -40,8 +40,7 @@ jobs:
           restore-keys: |
             bun|${{ runner.os }}|
       - run: make install-site-deps
-      - run: make lint check-scripts check-site check-vulns test-site build-site
-      - run: lefthook validate && actionlint
+      - run: make lint check-scripts check-site check-meta check-vulns test-site build-site
 
   blood:
     name: Blood (${{ matrix.os }}-${{ matrix.arch }})
@@ -65,13 +64,14 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: site/package.json
-      - name: Ensure Clang and cppcheck on Linux
+      - name: Ensure Clang, lld, and cppcheck on Linux
         if: matrix.os == 'linux'
         run: |
-          if ! command -v clang >/dev/null 2>&1 || ! command -v cppcheck >/dev/null 2>&1; then
-            sudo apt-get update && sudo apt-get install -y --no-install-recommends clang cppcheck
+          if ! command -v clang >/dev/null || ! command -v ld.lld >/dev/null || ! command -v cppcheck >/dev/null; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld cppcheck
           fi
           clang --version
+          ld.lld --version
           cppcheck --version
       - name: Ensure cppcheck on macOS
         if: matrix.os == 'macos'
@@ -84,14 +84,15 @@ jobs:
         run: |
           toolchain="$(awk -F'"' '/^[[:space:]]*toolchain:/ { print $2; exit }' package.blood)"
           test -n "$toolchain"
-          curl -fsSL https://blood-lang.org/install.sh | sh
+          installer="$(curl -fsSL https://blood-lang.org/install.sh)"
+          sh -c "$installer"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           "$HOME/.blood/bin/blood" toolchain install "$toolchain"
           "$HOME/.blood/bin/blood" toolchain default "$toolchain"
           "$HOME/.blood/bin/blood" --version
       - uses: actions/cache@v6
         with:
-          path: .blood/pkgs
+          path: ~/.cache/blood/v1/pkgs
           key: blood|${{ runner.os }}|${{ hashFiles('package.lock') }}
           restore-keys: |
             blood|${{ runner.os }}|
@@ -104,7 +105,7 @@ jobs:
           MATRIX_OS: ${{ matrix.os }}
           MATRIX_ARCH: ${{ matrix.arch }}
         run: |
-          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+          if [[ ! "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "error: invalid release tag '$VERSION'" >&2
             exit 1
           fi
@@ -120,7 +121,7 @@ jobs:
             codesign -v ./garrote
           fi
           ARCHIVE="garrote-${VERSION}-${MATRIX_OS}-${MATRIX_ARCH}.tar.gz"
-          tar -czf "$ARCHIVE" garrote LICENSE
+          COPYFILE_DISABLE=1 tar --no-xattrs -czf "$ARCHIVE" garrote LICENSE
           ls -lh "$ARCHIVE"
       - if: github.ref_type == 'tag'
         uses: actions/upload-artifact@v7
@@ -139,27 +140,77 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Check existing published release
+        id: existing-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          MAC_TAR="garrote-${VERSION}-macos-arm64.tar.gz"
+          LIN_TAR="garrote-${VERSION}-linux-x64.tar.gz"
+          ENC_VERSION="$(jq -rn --arg v "$VERSION" '$v | @uri')"
+          BODY="$(mktemp)"
+          trap 'rm -f "$BODY"' EXIT
+          STATUS="$(curl -sS -o "$BODY" -w '%{http_code}' \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${REPO}/releases/tags/${ENC_VERSION}")"
+          if [ "$STATUS" = "404" ]; then
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$STATUS" != "200" ]; then
+            echo "GitHub API returned HTTP $STATUS checking release $VERSION" >&2
+            cat "$BODY" >&2
+            exit 1
+          fi
+          if jq -e --arg mac "$MAC_TAR" --arg lin "$LIN_TAR" \
+            '.draft == false and ([(.assets // [])[] | select(.state == "uploaded" and (.size // 0) > 0) | .name] | index($mac) != null and index($lin) != null and index("SHA256SUMS.txt") != null)' \
+            "$BODY" >/dev/null
+          then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            rc=$?
+            if [ "$rc" -ne 1 ]; then
+              exit "$rc"
+            fi
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@v7
+        if: steps.existing-release.outputs.published != 'true'
         with:
           fetch-depth: 0
           persist-credentials: false
       - id: release-notes
+        if: steps.existing-release.outputs.published != 'true'
         uses: hu553in/repo-ops/.github/actions/release-notes@main
       - uses: actions/download-artifact@v8
+        if: steps.existing-release.outputs.published != 'true'
         with:
           pattern: garrote-*.tar.gz
           merge-multiple: true
           path: dist
           skip-decompress: true
       - name: Generate SHA256SUMS.txt
+        if: steps.existing-release.outputs.published != 'true'
+        env:
+          VERSION: ${{ github.ref_name }}
         run: |
           cd dist
-          sha256sum garrote-*.tar.gz > SHA256SUMS.txt
+          MAC_TAR="garrote-${VERSION}-macos-arm64.tar.gz"
+          LIN_TAR="garrote-${VERSION}-linux-x64.tar.gz"
+          test -f "$MAC_TAR"
+          test -f "$LIN_TAR"
+          sha256sum "$MAC_TAR" "$LIN_TAR" > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v3
+        if: steps.existing-release.outputs.published != 'true'
         with:
           body_path: ${{ steps.release-notes.outputs.changelog }}
           fail_on_unmatched_files: true
+          make_latest: legacy
           files: |
             dist/garrote-*.tar.gz
             dist/SHA256SUMS.txt
@@ -171,7 +222,34 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Check latest release tag
+        id: latest-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          BODY="$(mktemp)"
+          trap 'rm -f "$BODY"' EXIT
+          STATUS="$(curl -sS -o "$BODY" -w '%{http_code}' \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${REPO}/releases/latest")"
+          if [ "$STATUS" != "200" ]; then
+            echo "GitHub API returned HTTP $STATUS checking latest release" >&2
+            cat "$BODY" >&2
+            exit 1
+          fi
+          LATEST_TAG="$(jq -er '.tag_name' "$BODY")"
+          if [ "$LATEST_TAG" = "$VERSION" ]; then
+            echo "is_latest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping Homebrew bump: $VERSION is not latest release ($LATEST_TAG)"
+            echo "is_latest=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Download published SHA256SUMS.txt
+        if: steps.latest-release.outputs.is_latest == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -181,8 +259,10 @@ jobs:
           gh release download "$VERSION" --repo "$REPO" -p SHA256SUMS.txt -D dist
           cat dist/SHA256SUMS.txt
       - name: Open hu553in/homebrew-tap formula PR
+        if: steps.latest-release.outputs.is_latest == 'true'
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          REPO: ${{ github.repository }}
           VERSION: ${{ github.ref_name }}
         run: |
           : "${GH_TOKEN:?Set the HOMEBREW_TAP_TOKEN secret}"
@@ -190,7 +270,8 @@ jobs:
           LIN_TAR="garrote-${VERSION}-linux-x64.tar.gz"
           MAC_SHA="$(awk -v f="$MAC_TAR" '$2 == f { print $1 }' dist/SHA256SUMS.txt)"
           LIN_SHA="$(awk -v f="$LIN_TAR" '$2 == f { print $1 }' dist/SHA256SUMS.txt)"
-          test -n "$MAC_SHA" && test -n "$LIN_SHA"
+          test -n "$MAC_SHA"
+          test -n "$LIN_SHA"
 
           TAP_REPO="hu553in/homebrew-tap"
           BRANCH="bump-garrote-${VERSION}"
@@ -205,6 +286,14 @@ jobs:
           class Garrote < Formula
             desc "Native process and port killer written in Blood"
             homepage "https://garrote.hu553in.dev"
+            url on_system_conditional(
+              macos: "https://github.com/${REPO}/releases/download/${VERSION}/${MAC_TAR}",
+              linux: "https://github.com/${REPO}/releases/download/${VERSION}/${LIN_TAR}",
+            )
+            sha256 on_system_conditional(
+              macos: "${MAC_SHA}",
+              linux: "${LIN_SHA}",
+            )
             license "MIT"
 
             livecheck do
@@ -212,17 +301,12 @@ jobs:
             end
 
             on_macos do
-              on_arm do
-                url "https://github.com/hu553in/garrote/releases/download/${VERSION}/${MAC_TAR}"
-                sha256 "${MAC_SHA}"
-              end
+              depends_on arch: :arm64
+              depends_on macos: :sequoia
             end
 
             on_linux do
-              on_intel do
-                url "https://github.com/hu553in/garrote/releases/download/${VERSION}/${LIN_TAR}"
-                sha256 "${LIN_SHA}"
-              end
+              depends_on arch: :x86_64
             end
 
             def install

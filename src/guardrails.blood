@@ -1,9 +1,9 @@
-namespace garrote;
+namespace garrote
 
 @derive(std.Eq, std.Show)
 pub enum GuardrailDecision {
     Allow,
-    Skip(str),
+    Skip(SkipReason),
     BlockHard(str),
     Zombie(i32),
 }
@@ -14,36 +14,155 @@ pub enum SafeSignalResult {
     ExitedBeforeSignal,
     PermissionDenied,
     BlockedGuardrail,
+    MetadataUnavailable,
     Interrupted,
     Failed(i32),
 }
 
-pub fn is_valid_kill_pid(pid: i32) -> bool {
-    let v = pid.to_i64()
-    v >= MIN_PID && v <= MAX_PID
+@derive(Copy, std.Eq, std.Show)
+pub enum ProcLiveness {
+    Alive,
+    Exited,
+    Unverified,
+    Interrupted,
 }
 
-pub fn build_ancestor_set(procs: Vec<ProcessInfo>, self_pid: i32) -> Set<i32> {
-    let ppid_map: Map<i32, i32> = Map.new()
-    for p in procs {
-        ppid_map.insert(p.pid, p.ppid)
+pub struct GuardrailCtx {
+    self_pid: i32
+    ancestors: Set<i32>
+    ancestor_cutoff: Option<u64>
+    os: std.os.Os
+}
+
+priv fn is_valid_kill_pid(pid: i32) -> bool {
+    pid >= MIN_PID
+}
+
+pub fn format_zombie_error(pid: i32, ppid: i32) -> str {
+    "pid $pid is a zombie and cannot be signaled. Its parent (ppid=$ppid) has not reaped it."
+}
+
+pub struct SubtreeGuard {
+    enabled: bool
+    ppid_by_pid: Map<i32, i32>
+    protected: Set<i32>
+    direct_allowed: Set<i32>
+}
+
+pub fn SubtreeGuard.disabled() -> SubtreeGuard {
+    SubtreeGuard {
+        enabled: false,
+        ppid_by_pid: Map.new(),
+        protected: Set.new(),
+        direct_allowed: Set.new(),
     }
-    let ancestors: Set<i32> = Set.new()
-    let cur_opt = ppid_map.lookup(self_pid)
-    let depth: u32 = 0u32
-    while depth < 1024u32 {
-        let .Some(cur) = cur_opt else { break }
-        if cur <= 1 || cur == self_pid || ancestors.contains(cur) {
+}
+
+pub fn SubtreeGuard.new(
+    move ppid_by_pid: Map<i32, i32>,
+    move protected: Set<i32>,
+    move direct_allowed: Set<i32>,
+) -> SubtreeGuard {
+    SubtreeGuard {
+        enabled: true,
+        ppid_by_pid: ppid_by_pid,
+        protected: protected,
+        direct_allowed: direct_allowed,
+    }
+}
+
+pub fn SubtreeGuard.from_snapshot(
+    procs: Vec<ProcessInfo>,
+    move fallback_ppid: Map<i32, i32>,
+    skip_overlay: Set<i32>,
+    move protected: Set<i32>,
+    move direct_allowed: Set<i32>,
+    always_enabled: bool,
+) -> SubtreeGuard {
+    if !always_enabled && protected.is_empty() {
+        return SubtreeGuard.disabled()
+    }
+    let ppid_by_pid = fallback_ppid
+    for p in procs {
+        if !skip_overlay.contains(p.pid) {
+            ppid_by_pid.insert(p.pid, p.ppid)
+        }
+    }
+    SubtreeGuard.new(move ppid_by_pid, move protected, move direct_allowed)
+}
+
+pub fn SubtreeGuard.is_blocked(g: SubtreeGuard, pid: i32, ppid: i32, direct: bool) -> bool {
+    if !g.enabled || direct || g.protected.is_empty() {
+        return false
+    }
+    let cur = ppid
+    let seen: Set<i32> = Set.new()
+    let _ = seen.insert(pid)
+    while cur > 1 {
+        if g.protected.contains(cur) {
+            return true
+        }
+        if g.direct_allowed.contains(cur) {
+            return false
+        }
+        if !seen.insert(cur) {
             break
         }
-        let _ = ancestors.insert(cur)
-        cur_opt = ppid_map.lookup(cur)
-        depth = depth + 1u32
+        let .Some(next) = g.ppid_by_pid.lookup(cur) else { break }
+        cur = next
     }
-    ancestors
+    false
 }
 
-pub fn is_protected_daemon_for_os(name: str, os: std.os.Os) -> bool {
+pub fn SubtreeGuard.note_protected(mut g: SubtreeGuard, pid: i32) {
+    if g.enabled {
+        let _ = g.protected.insert(pid)
+        let _ = g.direct_allowed.remove(pid)
+    }
+}
+
+pub fn format_unverified_error(pid: i32, name: str) -> str {
+    "pid $pid ($name): process metadata unavailable, refusing to signal"
+}
+
+priv fn verify_start_token(key: ProcKey) -> ProcLiveness needs { Platform } {
+    if Platform.is_interrupted() {
+        return .Interrupted
+    }
+    match Platform.get_start_token(key.pid) {
+        .Exited => if Platform.is_interrupted() { .Interrupted } else { .Exited },
+        .Unavailable => {
+            if Platform.is_interrupted() {
+                return .Interrupted
+            }
+            match Platform.send_signal(key.pid, 0) {
+                .AlreadyExited => .Exited,
+                _ => if Platform.is_interrupted() { .Interrupted } else { .Unverified },
+            }
+        },
+        .Token(actual) => {
+            if Platform.is_interrupted() {
+                .Interrupted
+            } else if actual != key.start_token {
+                .Exited
+            } else {
+                .Alive
+            }
+        },
+    }
+}
+
+pub fn check_proc_liveness(key: ProcKey) -> ProcLiveness needs { Platform } {
+    match verify_start_token(key) {
+        .Alive => match Platform.send_signal(key.pid, 0) {
+            .AlreadyExited => .Exited,
+            _ => if Platform.is_interrupted() { .Interrupted } else { .Alive },
+        },
+        other => other,
+    }
+}
+
+priv fn is_protected_daemon_for_os(name: str, os: std.os.Os) -> bool {
     match os {
         .MacOs => {
             name == "WindowServer"
@@ -57,62 +176,96 @@ pub fn is_protected_daemon_for_os(name: str, os: std.os.Os) -> bool {
                 || name == "systemd-journal"
                 || name == "dbus-daemon"
                 || name == "sshd"
+                || name == "sshd-session"
+                || name == "sshd-auth"
         },
         _ => false,
     }
 }
 
-pub fn evaluate_guardrail(
+pub fn GuardrailCtx.from_procs(procs: Vec<ProcessInfo>) -> GuardrailCtx needs { Platform } {
+    let ctx = GuardrailCtx {
+        self_pid: Platform.self_pid(),
+        ancestors: Set.new(),
+        ancestor_cutoff: .None,
+        os: Platform.target_os(),
+    }
+    let parents: Map<i32, (i32, u64)> = Map.new()
+    for p in procs {
+        parents.insert(p.pid, (p.ppid, p.start_token))
+    }
+    let current = ctx.self_pid
+    loop {
+        let .Some((parent, started)) = parents.lookup(current) else { break }
+        if parent <= 1 || parent == ctx.self_pid || !ctx.ancestors.insert(parent) {
+            break
+        }
+        // Only Linux start ticks are monotonic. An unseen ancestor can share the same tick.
+        if !parents.contains(parent) {
+            ctx.ancestor_cutoff = .Some(if ctx.os == .Linux { started } else { std.u64.MAX })
+            break
+        }
+        current = parent
+    }
+    ctx
+}
+
+pub fn GuardrailCtx.evaluate(
+    ctx: GuardrailCtx,
     proc: ProcessInfo,
     explicit_pid: bool,
-    self_pid: i32,
-    ancestors: Set<i32>,
-    os: std.os.Os,
 ) -> GuardrailDecision {
     if !is_valid_kill_pid(proc.pid) {
-        return .BlockHard("refused pid ${proc.pid} (must be >= 2)")
+        return .BlockHard("refused pid ${proc.pid} (must be >= $MIN_PID)")
     }
-    if proc.pid == self_pid {
+    if proc.pid == ctx.self_pid {
         if explicit_pid {
             return .BlockHard("refused to kill self (pid ${proc.pid})")
         }
-        return .Skip("self")
+        return .Skip(.SelfProc)
     }
-    if ancestors.contains(proc.pid) {
+    if ctx.ancestors.contains(proc.pid) {
         if explicit_pid {
             return .BlockHard("refused to kill ancestor process (pid ${proc.pid}, ${proc.name})")
         }
-        return .Skip("ancestor")
+        return .Skip(.Ancestor)
     }
-    if !explicit_pid && is_protected_daemon_for_os(proc.name, os) {
-        return .Skip("protected_daemon")
+    if !explicit_pid && is_protected_daemon_for_os(proc.name, ctx.os) {
+        return .Skip(.ProtectedDaemon)
     }
-    if proc.state == ProcState.Zombie {
+    if ctx.ancestor_cutoff is .Some(limit) && proc.start_token <= limit {
+        return .BlockHard("refused pid ${proc.pid}: incomplete process tree, cannot rule out an ancestor")
+    }
+    if proc.state == .Zombie {
         return .Zombie(proc.ppid)
     }
     .Allow
 }
 
-pub fn safe_send_signal(pid: i32, expected_token: u64, sig: i32) -> SafeSignalResult needs { Platform } {
+pub fn GuardrailCtx.tree_boundaries(ctx: GuardrailCtx, procs: Vec<ProcessInfo>) -> Set<i32> {
+    let boundaries: Set<i32> = Set.new()
+    for p in procs {
+        if ctx.evaluate(p, false) != .Allow {
+            let _ = boundaries.insert(p.pid)
+        }
+    }
+    boundaries
+}
+
+pub fn safe_send_signal(key: ProcKey, sig: i32) -> SafeSignalResult needs { Platform } {
     if Platform.is_interrupted() {
         return .Interrupted
     }
-    if !is_valid_kill_pid(pid) {
+    if !is_valid_kill_pid(key.pid) || key.pid == Platform.self_pid() {
         return .BlockedGuardrail
     }
-    match Platform.get_start_token(pid) {
+    match verify_start_token(key) {
+        .Interrupted => return .Interrupted,
         .Exited => return .ExitedBeforeSignal,
-        .Unavailable => return .BlockedGuardrail,
-        .Token(actual) => {
-            if actual != expected_token {
-                return .ExitedBeforeSignal
-            }
-        },
+        .Unverified => return .MetadataUnavailable,
+        .Alive => (),
     }
-    if Platform.is_interrupted() {
-        return .Interrupted
-    }
-    match Platform.send_signal(pid, sig) {
+    match Platform.send_signal(key.pid, sig) {
         .Sent => .Sent,
         .AlreadyExited => .ExitedBeforeSignal,
         .PermissionDenied => .PermissionDenied,

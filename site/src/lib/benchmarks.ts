@@ -1,48 +1,42 @@
-export interface SiteMeta {
-  name: string;
-  version: string;
-  toolchain: string;
-  siteUrl: string;
-  repoUrl: string;
-  bloodUrl: string;
-  homebrewFormula: string;
-  platforms: string;
-}
+type BenchmarkCategoryId = 'port-discovery' | 'cold-start' | 'binary-size';
+export type BenchmarkUnit = 'ms' | 'bytes';
 
-export type BenchmarkCategoryId = 'port-discovery' | 'port-kill' | 'cold-start' | 'binary-size';
+const DEFAULT_BENCH_WARMUP = 5;
+const DEFAULT_BENCH_RUNS = 50;
 
-interface BenchmarkRow {
-  label: string;
-  rival: string | null;
+export interface ComparisonRow {
+  rival: string;
   garroteValue: number;
-  rivalValue: number | null;
-  unit: string;
-  speedup: number | null;
-  stddev?: number | undefined;
-  median?: number | undefined;
-  min?: number | undefined;
-  max?: number | undefined;
-  bytes?: number | undefined;
-  runs?: number | undefined;
-  command?: string | undefined;
+  rivalValue: number;
+  speedup: number;
 }
 
-interface BenchmarkCategory {
+type BenchmarkPayload =
+  | { kind: 'comparison'; unit: BenchmarkUnit; rows: readonly ComparisonRow[] }
+  | {
+      kind: 'timed';
+      label: string;
+      meanMs: number;
+      stddevMs?: number | undefined;
+      medianMs?: number | undefined;
+      minMs?: number | undefined;
+      maxMs?: number | undefined;
+      runs: number;
+    }
+  | { kind: 'size'; label: string; bytes: number }
+  | { kind: 'pending' };
+
+export interface BenchmarkCategory {
   id: BenchmarkCategoryId;
   label: string;
   headline: string;
-  unit: string;
-  lowerIsBetter: boolean;
-  garroteCommand: string;
-  rivalLabel: string;
-  rows: BenchmarkRow[];
+  payload: BenchmarkPayload;
 }
 
 interface BenchmarkMachine {
   os?: string | undefined;
   arch?: string | undefined;
   cpu?: string | undefined;
-  date?: string | undefined;
   hyperfine?: string | undefined;
   builtByBench?: boolean | undefined;
   warmup?: number | undefined;
@@ -51,263 +45,329 @@ interface BenchmarkMachine {
 
 export interface BenchmarkData {
   measured: boolean;
-  status: 'pending' | 'measured';
   note: string;
   machine: BenchmarkMachine | null;
-  bloodVersion: string;
-  garroteVersion: string;
+  bloodVersion: string | null;
+  garroteVersion: string | null;
   categories: BenchmarkCategory[];
 }
 
-interface HyperfineEntry {
-  name?: unknown;
-  command?: unknown;
-  mean_ms?: unknown;
-  median_ms?: unknown;
-  min_ms?: unknown;
-  max_ms?: unknown;
-  stddev_ms?: unknown;
-  runs?: unknown;
-  bytes?: unknown;
-  mb?: unknown;
+interface BenchmarkVersionDefaults {
+  toolchain: string;
+  version: string;
 }
 
-interface RawResultsFile {
-  generated_at?: unknown;
-  environment?: {
-    os?: unknown;
-    arch?: unknown;
-    cpu?: unknown;
-    blood_version?: unknown;
-    garrote_version?: unknown;
-    hyperfine_version?: unknown;
-    built_by_bench?: unknown;
-    warmup?: unknown;
-    runs?: unknown;
-  };
-  benchmarks?: {
-    port_discovery?: HyperfineEntry[];
-    port_kill?: HyperfineEntry[];
-    cold_start?: HyperfineEntry[];
-    binary_size?: HyperfineEntry[];
-  };
+interface ExtractedSeries {
+  garrote: Record<string, unknown>;
+  garroteValue: number;
+  label: string;
+  rows: ComparisonRow[];
 }
 
-function toNum(v: unknown): number | null {
-  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function toPosNum(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null;
+}
+
+function toNonNegNum(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
+}
+
+function toPosInt(v: unknown): number | null {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : null;
+}
+
+function toNonNegInt(v: unknown): number | null {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : null;
 }
 
 function toStr(v: unknown, fallback = ''): string {
-  return typeof v === 'string' && v.length > 0 ? v : fallback;
+  if (typeof v !== 'string') return fallback;
+  const trimmed = v.trim();
+  return trimmed.length > 0 ? trimmed : fallback;
 }
 
-function stripPrefix(raw: string, prefix: string): string {
-  const trimmed = raw.trim();
-  const lower = trimmed.toLowerCase();
-  if (lower.startsWith(prefix)) {
-    const rest = trimmed.slice(prefix.length).trim();
-    return rest.split(/\s+/u)[0] ?? rest;
-  }
-  return trimmed.split(/\s+/u)[0] ?? trimmed;
+function toKnownStr(v: unknown): string | undefined {
+  const value = toStr(v);
+  return value && value.toLowerCase() !== 'unknown' ? value : undefined;
 }
 
-function buildTimedRows(
-  entries: HyperfineEntry[] | undefined,
-  defaultGarroteLabel: string
-): BenchmarkRow[] {
-  if (!Array.isArray(entries) || entries.length === 0) return [];
-  const garrote = entries.find(e => toStr(e.name).toLowerCase().includes('garrote'));
-  if (!garrote) return [];
-  const gMean = toNum(garrote.mean_ms);
-  if (gMean === null || gMean <= 0) return [];
+function toVersionStr(value: unknown, prefix: string): string | null {
+  const [first, second] = toStr(value).split(/\s+/u);
+  return toKnownStr(first?.toLowerCase() === prefix ? second : first) ?? null;
+}
 
-  const rivals = entries.filter(e => e !== garrote);
-  if (rivals.length === 0) {
-    return [
-      {
-        label: toStr(garrote.name, defaultGarroteLabel),
-        rival: null,
-        garroteValue: gMean,
-        rivalValue: null,
-        unit: 'ms',
-        speedup: null,
-        stddev: toNum(garrote.stddev_ms) ?? undefined,
-        median: toNum(garrote.median_ms) ?? undefined,
-        min: toNum(garrote.min_ms) ?? undefined,
-        max: toNum(garrote.max_ms) ?? undefined,
-        runs: toNum(garrote.runs) ?? undefined,
-        command: toStr(garrote.command) || undefined,
-      },
-    ];
+function toRecords(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.filter(item => isRecord(item)) : [];
+}
+
+function extractSeries(entries: unknown, metricKey: 'mean_ms' | 'bytes'): ExtractedSeries | null {
+  const items = toRecords(entries);
+  const garrote = items.find(e => toStr(e['name']).toLowerCase().includes('garrote'));
+  if (!garrote) return null;
+  const garroteValue = toPosNum(garrote[metricKey]);
+  if (garroteValue === null) return null;
+
+  const rows: ComparisonRow[] = [];
+  for (const rival of items) {
+    if (rival === garrote) continue;
+    const rivalValue = toPosNum(rival[metricKey]);
+    if (rivalValue === null) continue;
+    const speedup = rivalValue / garroteValue;
+    if (!Number.isFinite(speedup) || speedup <= 0) continue;
+    rows.push({
+      rival: toStr(rival['name'], 'baseline'),
+      garroteValue,
+      rivalValue,
+      speedup,
+    });
   }
 
-  return rivals
-    .map((rival): BenchmarkRow | null => {
-      const rMean = toNum(rival.mean_ms);
-      if (rMean === null || rMean <= 0) return null;
-      const rivalName = toStr(rival.name, 'baseline');
-      return {
-        label: `vs ${rivalName}`,
-        rival: rivalName,
-        garroteValue: gMean,
-        rivalValue: rMean,
-        unit: 'ms',
-        speedup: rMean / gMean,
-        stddev: toNum(garrote.stddev_ms) ?? undefined,
-        median: toNum(garrote.median_ms) ?? undefined,
-        runs: toNum(garrote.runs) ?? undefined,
-      };
-    })
-    .filter((row): row is BenchmarkRow => row !== null);
+  return {
+    garrote,
+    garroteValue,
+    label: toStr(garrote['name']),
+    rows,
+  };
 }
 
-function buildSizeRows(entries: HyperfineEntry[] | undefined): BenchmarkRow[] {
-  if (!Array.isArray(entries) || entries.length === 0) return [];
-  const garrote = entries.find(e => toStr(e.name).toLowerCase().includes('garrote'));
-  if (!garrote) return [];
-  const gBytes = toNum(garrote.bytes);
-  if (gBytes === null || gBytes <= 0) return [];
-  const gKb = gBytes / 1024;
-
-  const rivals = entries.filter(e => e !== garrote);
-  if (rivals.length === 0) {
-    return [
-      {
-        label: toStr(garrote.name, 'garrote (--release, BLOOD_CPU=generic)'),
-        rival: null,
-        garroteValue: gKb,
-        rivalValue: null,
-        unit: 'KB',
-        speedup: null,
-        bytes: gBytes,
-      },
-    ];
+function buildTimedPayload(entries: unknown, fallbackRuns: number): BenchmarkPayload {
+  const series = extractSeries(entries, 'mean_ms');
+  if (!series) return { kind: 'pending' };
+  if (series.rows.length > 0) {
+    return { kind: 'comparison', unit: 'ms', rows: series.rows };
   }
-
-  return rivals
-    .map((rival): BenchmarkRow | null => {
-      const rBytes = toNum(rival.bytes);
-      if (rBytes === null || rBytes <= 0) return null;
-      const rKb = rBytes / 1024;
-      const rivalName = toStr(rival.name, 'baseline');
-      return {
-        label: `vs ${rivalName}`,
-        rival: rivalName,
-        garroteValue: gKb,
-        rivalValue: rKb,
-        unit: 'KB',
-        speedup: rKb / gKb,
-        bytes: gBytes,
-      };
-    })
-    .filter((row): row is BenchmarkRow => row !== null);
+  const { garrote, garroteValue, label } = series;
+  return {
+    kind: 'timed',
+    label,
+    meanMs: garroteValue,
+    stddevMs: toNonNegNum(garrote['stddev_ms']) ?? undefined,
+    medianMs: toPosNum(garrote['median_ms']) ?? undefined,
+    minMs: toPosNum(garrote['min_ms']) ?? undefined,
+    maxMs: toPosNum(garrote['max_ms']) ?? undefined,
+    runs: toPosInt(garrote['runs']) ?? fallbackRuns,
+  };
 }
 
-export function normalizeBenchmarks(input: unknown): BenchmarkData {
-  const raw = (input !== null && typeof input === 'object' ? input : {}) as RawResultsFile;
-  const env = raw.environment ?? {};
-  const b = raw.benchmarks ?? {};
+function buildSizePayload(entries: unknown): BenchmarkPayload {
+  const series = extractSeries(entries, 'bytes');
+  if (!series) return { kind: 'pending' };
+  if (series.rows.length > 0) {
+    return { kind: 'comparison', unit: 'bytes', rows: series.rows };
+  }
+  return {
+    kind: 'size',
+    label: series.label,
+    bytes: series.garroteValue,
+  };
+}
 
-  const builtByBench = env.built_by_bench === true;
-  const sizeRowName = toStr(b.binary_size?.[0]?.name);
+function firstMeasuredRuns(benchmarks: Record<string, unknown>): number | null {
+  for (const key of ['port_discovery', 'cold_start']) {
+    const series = extractSeries(benchmarks[key], 'mean_ms');
+    if (!series) continue;
+    const runs = toPosInt(series.garrote['runs']);
+    if (runs !== null) return runs;
+  }
+  return null;
+}
+
+export function normalizeBenchmarks(
+  input: unknown,
+  defaults: BenchmarkVersionDefaults
+): BenchmarkData {
+  const raw = isRecord(input) ? input : {};
+  const env = isRecord(raw['environment']) ? raw['environment'] : {};
+  const b = isRecord(raw['benchmarks']) ? raw['benchmarks'] : {};
+
+  const builtByBench =
+    typeof env['built_by_bench'] === 'boolean' ? env['built_by_bench'] : undefined;
+  const machineRuns = toPosInt(env['runs']) ?? firstMeasuredRuns(b);
+  const fallbackRuns = machineRuns ?? DEFAULT_BENCH_RUNS;
 
   const categories: BenchmarkCategory[] = [
     {
       id: 'port-discovery',
       label: 'port discovery',
-      headline:
-        'Pure TCP LISTEN socket-to-PID discovery latency with zero signal delivery. Direct libproc / /proc reads vs lsof.',
-      unit: 'ms',
-      lowerIsBetter: true,
-      garroteCommand: 'garrote list :<port>',
-      rivalLabel: 'lsof -nP -i TCP:<port> -sTCP:LISTEN, lsof -i TCP:<port> -sTCP:LISTEN',
-      rows: buildTimedRows(b.port_discovery, 'garrote list :<port>'),
-    },
-    {
-      id: 'port-kill',
-      label: 'port kill',
-      headline:
-        'Fire-and-forget TCP port kill dispatch latency (-s TERM) against guarded lsof + shell kill on an exclusively reserved server (exit and port re-bind verified per sample via --conclude).',
-      unit: 'ms',
-      lowerIsBetter: true,
-      garroteCommand: 'garrote -s TERM :<port>',
-      rivalLabel: 'lsof -nP -ti TCP:<port> -sTCP:LISTEN -> kill (verified)',
-      rows: buildTimedRows(b.port_kill, 'garrote -s TERM :<port>'),
+      headline: 'Mean time to find the PID listening on a TCP port with garrote list and lsof.',
+      payload: buildTimedPayload(b['port_discovery'], fallbackRuns),
     },
     {
       id: 'cold-start',
       label: 'cold start',
-      headline: 'Native Blood process startup to exit (--version). Zero VM, zero runtime boot.',
-      unit: 'ms',
-      lowerIsBetter: true,
-      garroteCommand: 'garrote --version',
-      rivalLabel: 'native release binary',
-      rows: buildTimedRows(b.cold_start, 'garrote --version'),
+      headline: 'Time to run garrote --version.',
+      payload: buildTimedPayload(b['cold_start'], fallbackRuns),
     },
     {
       id: 'binary-size',
       label: 'binary size',
-      headline: builtByBench
-        ? 'Single self-contained --release executable built with BLOOD_CPU=generic (unstripped).'
-        : 'Measured size of the custom binary passed to bench/run.ts.',
-      unit: 'KB',
-      lowerIsBetter: true,
-      garroteCommand: builtByBench
-        ? 'BLOOD_CPU=generic blood build garrote.main --release'
-        : sizeRowName || 'custom binary',
-      rivalLabel: builtByBench ? 'self-contained binary' : 'custom binary',
-      rows: buildSizeRows(b.binary_size),
+      headline:
+        builtByBench === false
+          ? 'Custom binary passed to bench/run.ts.'
+          : builtByBench === true
+            ? 'Standalone release binary.'
+            : 'Measured binary.',
+      payload: buildSizePayload(b['binary_size']),
     },
   ];
 
-  const measured = categories.some(cat => cat.rows.length > 0);
+  const measured = categories.some(cat => cat.payload.kind !== 'pending');
   const machine: BenchmarkMachine | null = measured
     ? {
-        os: toStr(env.os) || undefined,
-        arch: toStr(env.arch) || undefined,
-        cpu: toStr(env.cpu) || undefined,
-        date: toStr(raw.generated_at) || undefined,
-        hyperfine: toStr(env.hyperfine_version) || undefined,
+        os: toKnownStr(env['os']),
+        arch: toKnownStr(env['arch']),
+        cpu: toKnownStr(env['cpu']),
+        hyperfine: toKnownStr(env['hyperfine_version']),
         builtByBench,
-        warmup: toNum(env.warmup) ?? undefined,
-        runs: toNum(env.runs) ?? undefined,
+        warmup: toNonNegInt(env['warmup']) ?? undefined,
+        runs: machineRuns ?? undefined,
       }
     : null;
 
   return {
     measured,
-    status: measured ? 'measured' : 'pending',
-    note: 'Benchmarks pending v0.1 release run — run bench/run.ts.',
+    note: `No v${defaults.version} measurements yet. Run bench/run.ts to generate them.`,
     machine,
-    bloodVersion: stripPrefix(toStr(env.blood_version, '0.0.22'), 'blood'),
-    garroteVersion: stripPrefix(toStr(env.garrote_version, '0.1.0'), 'garrote'),
+    bloodVersion: measured ? toVersionStr(env['blood_version'], 'blood') : defaults.toolchain,
+    garroteVersion: measured ? toVersionStr(env['garrote_version'], 'garrote') : defaults.version,
     categories,
   };
 }
 
-export function formatMetric(value: number, unit: string): string {
-  if (unit === 'KB' && value >= 1024) {
-    return `${(Math.round((value / 1024) * 100) / 100).toFixed(2)} MiB`;
-  }
-  if (unit === 'KB') {
-    return `${Math.round(value)} KiB`;
-  }
-  if (value >= 100) {
-    return `${Math.round(value)} ${unit}`;
-  }
-  if (value >= 10) {
-    return `${(Math.round(value * 10) / 10).toFixed(1)} ${unit}`;
-  }
-  return `${(Math.round(value * 100) / 100).toFixed(2)} ${unit}`;
+export function formatHyperfineCommand(machine: BenchmarkMachine | null): string {
+  const tool = machine?.hyperfine ?? 'hyperfine';
+  const warmup = machine?.warmup ?? DEFAULT_BENCH_WARMUP;
+  const runs = machine?.runs ?? DEFAULT_BENCH_RUNS;
+  return `${tool} --warmup ${warmup} --runs ${runs}`;
 }
 
-export function formatMultiplier(speedup: number | null, lowerIsBetter: boolean): string {
-  if (speedup === null || !Number.isFinite(speedup) || speedup <= 0) return '—';
-  if (speedup >= 1) {
-    const label = speedup >= 10 ? speedup.toFixed(1) : speedup.toFixed(2);
-    return `${label}× ${lowerIsBetter ? 'faster' : 'higher'}`;
+export function formatBuildLabel(machine: BenchmarkMachine | null): string {
+  if (machine?.builtByBench === true) return 'make build-blood';
+  if (machine?.builtByBench === false) return 'custom binary';
+  return 'unknown';
+}
+
+export function formatBytesCount(bytes: number): string {
+  return bytes.toLocaleString('en-US');
+}
+
+export function formatMachineTarget(
+  machine: BenchmarkMachine | null,
+  includeArch = false
+): string | null {
+  if (!machine?.os) return null;
+  return includeArch && machine.arch ? `${machine.os} (${machine.arch})` : machine.os;
+}
+
+export function formatMachineSummary(benchmarks: BenchmarkData, includeArch = false): string {
+  const m = benchmarks.machine;
+  return [
+    benchmarks.garroteVersion ? `garrote v${benchmarks.garroteVersion}` : null,
+    m?.builtByBench === true ? 'local build' : null,
+    benchmarks.bloodVersion ? `Blood v${benchmarks.bloodVersion}` : null,
+    m?.cpu ?? null,
+    formatMachineTarget(m, includeArch),
+  ]
+    .filter((part): part is string => part !== null)
+    .join(' · ');
+}
+
+export function formatMetric(value: number, unit: BenchmarkUnit): string {
+  if (unit === 'bytes') {
+    const kib = value / 1024;
+    if (kib >= 1024) {
+      return `${(Math.round((kib / 1024) * 100) / 100).toFixed(2)} MiB`;
+    }
+    return `${Math.round(kib)} KiB`;
   }
-  const slower = 1 / speedup;
-  const label = slower >= 10 ? slower.toFixed(1) : slower.toFixed(2);
-  return `${label}× slower`;
+  if (value >= 100) {
+    return `${Math.round(value)} ms`;
+  }
+  if (value >= 10) {
+    return `${(Math.round(value * 10) / 10).toFixed(1)} ms`;
+  }
+  return `${(Math.round(value * 100) / 100).toFixed(2)} ms`;
+}
+
+export function formatMultiplier(speedup: number, unit: BenchmarkUnit): string {
+  const better = speedup >= 1;
+  const ratio = better ? speedup : 1 / speedup;
+  const label = ratio.toFixed(ratio >= 10 ? 1 : 2);
+  if (label === '1.00') return 'equal';
+  const word = unit === 'bytes' ? (better ? 'smaller' : 'larger') : better ? 'faster' : 'slower';
+  return `${label}× ${word}`;
+}
+
+function escapeMarkdownTableCell(value: string): string {
+  return value.replaceAll('|', '\\|');
+}
+
+function sentenceCase(label: string): string {
+  return `${label.slice(0, 1).toUpperCase()}${label.slice(1)}`;
+}
+
+function renderBenchmarkProvenance(data: BenchmarkData): string {
+  const m = data.machine;
+  if (!m) return '';
+  const parts = [
+    formatMachineSummary(data, true),
+    m.hyperfine ? `\`${formatHyperfineCommand(m)}\`` : undefined,
+    m.builtByBench === undefined ? undefined : `\`${formatBuildLabel(m)}\``,
+  ].filter(Boolean);
+  return parts.length > 0 ? `Measured: ${parts.join(' · ')}.` : '';
+}
+
+function renderCategoryMarkdown(cat: BenchmarkCategory): string | null {
+  const heading = `### ${sentenceCase(cat.label)}`;
+  switch (cat.payload.kind) {
+    case 'pending': {
+      return null;
+    }
+    case 'comparison': {
+      const { unit, rows } = cat.payload;
+      const metricLabel = unit === 'bytes' ? 'Baseline size' : 'Baseline time';
+      const ratioLabel = unit === 'bytes' ? 'Ratio' : 'Speedup';
+      return [
+        heading,
+        '',
+        cat.headline,
+        '',
+        `| Baseline | garrote | ${metricLabel} | ${ratioLabel} |`,
+        `| --- | --- | --- | --- |`,
+        ...rows.map(
+          row =>
+            `| \`${escapeMarkdownTableCell(row.rival)}\` | ${formatMetric(row.garroteValue, unit)} | ${formatMetric(row.rivalValue, unit)} | ${formatMultiplier(row.speedup, unit)} |`
+        ),
+      ].join('\n');
+    }
+    case 'timed': {
+      const { label, meanMs, stddevMs, medianMs } = cat.payload;
+      const parts = [`${formatMetric(meanMs, 'ms')} mean`];
+      if (stddevMs !== undefined) parts.push(`± ${stddevMs.toFixed(2)} ms`);
+      const head = parts.join(' ');
+      const detail =
+        medianMs === undefined ? head : `${head}, ${formatMetric(medianMs, 'ms')} median`;
+      return [heading, '', cat.headline, '', `- \`${label}\`: **${detail}**`].join('\n');
+    }
+    case 'size': {
+      const { label, bytes } = cat.payload;
+      const detail = `${formatMetric(bytes, 'bytes')} (${formatBytesCount(bytes)} bytes)`;
+      return [heading, '', cat.headline, '', `- \`${label}\`: **${detail}**`].join('\n');
+    }
+  }
+}
+
+export function renderBenchmarksMarkdown(data: BenchmarkData, benchUrl: string): string {
+  if (!data.measured) {
+    return `${data.note}\n\nBenchmark scripts: [bench/](${benchUrl})`;
+  }
+  const provenance = renderBenchmarkProvenance(data);
+  const sections = data.categories
+    .map(renderCategoryMarkdown)
+    .filter((section): section is string => section !== null);
+  return [...(provenance ? [provenance] : []), ...sections].join('\n\n');
 }

@@ -1,28 +1,86 @@
-namespace garrote;
+namespace garrote
 
 pub const VERSION: str = "0.1.0"
+pub const JSON_CONTRACT_VERSION: u32 = 1u32
+pub const EXIT_OK: u8 = 0u8
+pub const EXIT_NOT_FOUND: u8 = 1u8
+pub const EXIT_INVALID_ARGS: u8 = 2u8
+pub const EXIT_PARTIAL_ERROR: u8 = 3u8
+pub const EXIT_NEEDS_CONFIRMATION: u8 = 4u8
+pub const EXIT_INTERRUPTED: u8 = 130u8
 pub const DEFAULT_TIMEOUT_MS: u64 = 4000u64
 pub const MIN_TIMEOUT_MS: u64 = 100u64
 pub const MAX_TIMEOUT_MS: u64 = 86400000u64
 pub const SIGKILL_WAIT_MS: u64 = 1000u64
-pub const MAX_PID: i64 = 2147483647i64
-pub const MIN_PID: i64 = 2i64
+pub const MAX_PID: i32 = std.i32.MAX
+pub const MIN_PID: i32 = 2
+priv const SIGINT_IGN_BIT: u64 = 2u64
 
-@derive(Copy, std.Eq, std.Show)
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum KillOutcome {
+    Killed,
+    SignalSent,
+    WouldKill,
+    NeedsConfirmation,
+    ExitedBeforeSignal,
+    Interrupted,
+    PermissionDenied,
+    BlockedGuardrail,
+    Zombie,
+    SurvivedSigkill,
+    SignalFailed,
+}
+
+pub fn KillOutcome.is_error(o: KillOutcome) -> bool {
+    o is .PermissionDenied | .BlockedGuardrail | .Zombie | .SurvivedSigkill | .SignalFailed
+}
+
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum ReportStatus {
+    Ok,
+    DryRun,
+    NeedsConfirmation,
+    NotFound,
+    PartialError,
+    Interrupted,
+}
+
+pub fn ReportStatus.exit_code(s: ReportStatus) -> u8 {
+    match s {
+        .Ok | .DryRun => EXIT_OK,
+        .NotFound => EXIT_NOT_FOUND,
+        .PartialError => EXIT_PARTIAL_ERROR,
+        .NeedsConfirmation => EXIT_NEEDS_CONFIRMATION,
+        .Interrupted => EXIT_INTERRUPTED,
+    }
+}
+
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum SkipReason {
+    @std.Json(rename: "self")
+    SelfProc,
+    Ancestor,
+    ProtectedDaemon,
+}
+
+pub fn SkipReason.as_str(r: SkipReason) -> str {
+    match r {
+        .SelfProc => "self",
+        .Ancestor => "ancestor",
+        .ProtectedDaemon => "protected_daemon",
+    }
+}
+
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "snake_case")
 pub enum ProcState {
     Alive,
     Zombie,
     Stopped,
     Other,
-}
-
-pub fn ProcState.as_str(s: ProcState) -> str {
-    match s {
-        ProcState.Alive => "alive",
-        ProcState.Zombie => "zombie",
-        ProcState.Stopped => "stopped",
-        ProcState.Other => "other",
-    }
 }
 
 @derive(std.Eq, std.Show)
@@ -38,37 +96,87 @@ pub struct ProcessInfo {
     pub sig_ign_mask: u64
 }
 
-@derive(Copy, std.Eq, std.Ord, std.Hash, std.Show)
-pub enum Proto {
-    Tcp,
-    Udp,
+pub fn ProcessInfo.key(p: ProcessInfo) -> ProcKey {
+    ProcKey { pid: p.pid, start_token: p.start_token }
 }
 
-pub fn Proto.as_str(p: Proto) -> str {
-    match p {
-        Proto.Tcp => "tcp",
-        Proto.Udp => "udp",
+pub fn ProcessInfo.ignores_sigint(p: ProcessInfo) -> bool {
+    (p.sig_ign_mask & SIGINT_IGN_BIT) != 0u64
+}
+
+pub fn canonical_signal_name(sig_num: i32) -> str {
+    if sig_num == std.sys.SIGKILL {
+        return "SIGKILL"
+    }
+    match std.sys.Signal.from_number(sig_num) {
+        .Some(.Hup) => "SIGHUP",
+        .Some(.Int) => "SIGINT",
+        .Some(.Quit) => "SIGQUIT",
+        .Some(.Term) => "SIGTERM",
+        .Some(.Usr1) => "SIGUSR1",
+        .Some(.Usr2) => "SIGUSR2",
+        .None => "SIG$sig_num",
     }
 }
 
-pub fn format_port(proto: Proto, port: u16) -> str {
-    let p = proto.as_str()
-    "$p:$port"
+pub fn strip_prefix_view(s: view str, prefix: view str) -> Option<view str> from { s } {
+    if s.starts_with(prefix) {
+        .Some(s[prefix.len()..])
+    } else {
+        .None
+    }
 }
 
-@derive(Copy, std.Eq, std.Show)
+pub fn strip_suffix_view(s: view str, suffix: view str) -> Option<view str> from { s } {
+    if s.ends_with(suffix) {
+        .Some(s[..s.len() - suffix.len()])
+    } else {
+        .None
+    }
+}
+
+pub fn parse_u64_opt(s: view str) -> Option<u64> {
+    try {
+        .Some(std.text.parse_u64(s)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow {} => .None,
+    }
+}
+
+pub fn parse_i32_opt(s: view str) -> Option<i32> {
+    try {
+        .Some(std.num.parse_i32(s)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow {} => .None,
+    }
+}
+
+pub fn is_ascii_digits(bytes: [u8]) -> bool {
+    !bytes.is_empty() && std.slice.all(bytes, { b => std.text.is_ascii_digit(b) })
+}
+
+@derive(Copy, std.Eq, std.Hash, std.Show)
 pub struct PortBinding {
     pub pid: i32
     pub owner_uid: u32
-    pub proto: Proto
     pub local_port: u16
-    pub listening: bool
 }
 
 pub struct Snapshot {
     pub procs: Vec<ProcessInfo>
-    pub ports: Vec<PortBinding>
+    pub ports: Option<Vec<PortBinding>>
     pub inaccessible_count: u32
+    pub failed: bool = false
+}
+
+pub fn Snapshot.empty() -> Snapshot {
+    Snapshot { procs: [], ports: .None, inaccessible_count: 0u32, failed: false }
+}
+
+pub fn Snapshot.failed() -> Snapshot {
+    Snapshot { procs: [], ports: .None, inaccessible_count: 0u32, failed: true }
 }
 
 @derive(Copy, std.Eq, std.Show)
@@ -95,7 +203,6 @@ pub struct ProcKey {
 @derive(std.Eq, std.Show)
 pub enum Target {
     Port(u16),
-    Tcp(u16),
     Pid(i32),
     Name(str),
     Cmd(str),
@@ -108,11 +215,11 @@ pub struct TargetSpec {
     pub target: Target
 }
 
-@derive(std.Eq, std.Show)
+@derive(Copy, std.Eq, std.Show)
 pub enum KillPolicy {
     Bleed(u64),
     Force,
-    SingleSignal { sig_num: i32, sig_name: str },
+    SingleSignal(i32),
 }
 
 @derive(std.Eq, std.Show)
@@ -152,35 +259,36 @@ pub struct CliError {
     pub json: bool
 }
 
-pub struct Candidate {
-    pub proc: ProcessInfo
-    pub ports: Vec<str>
-    pub explicit_pid: bool
+@derive(Copy, std.Eq, std.Show)
+pub enum TreeMode {
+    Off,
+    Selected,
+    Expand,
 }
 
-pub struct TreeNode {
-    pub proc: ProcessInfo
-    pub ports: Vec<str>
-    pub is_root: bool
-    pub is_direct_target: bool
-    pub depth: u32
-    pub explicit_pid: bool
+@derive(Copy)
+pub struct TreePosition {
+    pub depth: u32 = 0u32
+    pub parent_pid: i32 = 0
 }
 
-pub struct TreePlan {
-    pub nodes: Vec<TreeNode>
-    pub skipped: Vec<SkippedJson>
+pub struct KillTarget {
+    pub proc: ProcessInfo
+    pub ports: Vec<str>
+    pub tree: TreePosition = TreePosition {}
+    pub explicit_pid: bool
+    pub direct: bool
 }
 
 pub struct ResolvedPlan {
-    pub candidates: Vec<Candidate>
+    pub targets: Vec<KillTarget>
     pub skipped: Vec<SkippedJson>
-    pub blocked_results: Vec<KillResultJson>
+    pub pre_results: Vec<KillResultJson>
     pub unmatched: Vec<str>
     pub hidden_ports: Vec<HiddenPortJson>
     pub inaccessible_count: u32
     pub needs_confirmation: bool
-    pub matched_any_before_filter: bool
+    pub snapshot_failed: bool
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -190,7 +298,7 @@ pub struct KillResultJson {
     pub name: str
     pub cmdline: str
     pub ports: Vec<str>
-    pub outcome: str
+    pub outcome: KillOutcome
     pub final_signal: Option<str>
     pub stages: Vec<str>
     pub elapsed_ms: u64
@@ -201,7 +309,7 @@ pub struct KillResultJson {
 pub struct SkippedJson {
     pub pid: i32
     pub name: str
-    pub reason: str
+    pub reason: SkipReason
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -216,7 +324,7 @@ pub struct HiddenPortJson {
 pub struct KillReportJson {
     pub version: u32
     pub command: str
-    pub status: str
+    pub status: ReportStatus
     pub dry_run: bool
     pub results: Vec<KillResultJson>
     pub skipped: Vec<SkippedJson>
@@ -232,7 +340,7 @@ pub struct ListProcessJson {
     pub uid: u32
     pub name: str
     pub cmdline: str
-    pub state: str
+    pub state: ProcState
     pub rss_bytes: u64
     pub ports: Vec<str>
 }
@@ -241,7 +349,7 @@ pub struct ListProcessJson {
 pub struct ListReportJson {
     pub version: u32
     pub command: str
-    pub status: str
+    pub status: ReportStatus
     pub processes: Vec<ListProcessJson>
     pub unmatched: Vec<str>
     pub hidden_ports: Vec<HiddenPortJson>
@@ -259,7 +367,7 @@ pub struct ErrorReportJson {
 pub fn make_no_signal_result(
     proc: ProcessInfo,
     ports: Vec<str>,
-    outcome: str,
+    outcome: KillOutcome,
     error: Option<str>,
 ) -> KillResultJson {
     KillResultJson {
@@ -268,10 +376,31 @@ pub fn make_no_signal_result(
         name: proc.name.clone(),
         cmdline: proc.cmdline.clone(),
         ports: ports.clone(),
-        outcome: outcome.clone(),
+        outcome: outcome,
         final_signal: .None,
         stages: [],
         elapsed_ms: 0u64,
         error: error.clone(),
+    }
+}
+
+pub fn ResolvedPlan.into_report(
+    move plan: ResolvedPlan,
+    status: ReportStatus,
+    dry_run: bool,
+    move extra_results: Vec<KillResultJson>,
+) -> KillReportJson {
+    let results = plan.pre_results
+    results.append_move(move extra_results)
+    KillReportJson {
+        version: JSON_CONTRACT_VERSION,
+        command: "kill",
+        status: status,
+        dry_run: dry_run,
+        results: results,
+        skipped: plan.skipped,
+        unmatched: plan.unmatched,
+        hidden_ports: plan.hidden_ports,
+        inaccessible_count: plan.inaccessible_count,
     }
 }

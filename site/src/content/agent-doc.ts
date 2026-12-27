@@ -1,352 +1,165 @@
-import benchmarksRaw from '../data/benchmarks.json';
-import metaRaw from '../data/meta.json';
+import { renderBenchmarksMarkdown } from '../lib/benchmarks';
 import {
-  type BenchmarkData,
-  formatMetric,
-  formatMultiplier,
-  normalizeBenchmarks,
-  type SiteMeta,
-} from '../lib/benchmarks';
+  BENCH_URL,
+  HOMEBREW_INSTALL_COMMAND,
+  SHELL_INSTALL_COMMAND,
+  SITE_META,
+  SITE_ORIGIN,
+} from './meta';
+import {
+  BENCHMARK_DATA,
+  BLEED_CTRL_C_NOTE,
+  BLEED_STAGE_STEPS,
+  GUARDRAIL_ITEMS,
+} from './site-content';
 
-export const SITE_META: SiteMeta = metaRaw;
-export const BENCHMARK_DATA: BenchmarkData = normalizeBenchmarks(benchmarksRaw);
-
-export function getHomebrewInstallCommand(meta: SiteMeta = SITE_META): string {
-  return `brew install ${meta.homebrewFormula}`;
-}
-
-export function getShellInstallCommand(meta: SiteMeta = SITE_META): string {
-  const base = meta.siteUrl.replace(/\/$/u, '');
-  return `curl -fsSL ${base}/install.sh | sh`;
-}
-
-export function getAgentInstallPrompt(meta: SiteMeta = SITE_META): string {
-  const base = meta.siteUrl.replace(/\/$/u, '');
-  return `Install garrote (\`${getHomebrewInstallCommand(meta)}\` or \`${getShellInstallCommand(meta)}\`) and use \`garrote :PORT\` or \`garrote --dry-run --json\` instead of lsof/kill when freeing ports or stopping stuck dev servers. Read ${base}/llms.txt for the CLI contract.`;
-}
-
-function escapeMarkdownTableCell(value: string): string {
-  return value.replaceAll('|', '\\|');
-}
-
-export interface CliShowcaseExample {
-  id: 'port' | 'tree' | 'list' | 'json';
-  label: string;
-  command: string;
-  summary: string;
-  lines: ReadonlyArray<{
-    text: string;
-    tone?: 'dim' | 'hi' | 'red';
-  }>;
-}
-
-export const CLI_SHOWCASE_EXAMPLES: readonly CliShowcaseExample[] = [
-  {
-    id: 'port',
-    label: 'port',
-    command: 'garrote :3000',
-    summary:
-      'Terminates TCP :3000 listener with default --bleed escalation (SIGINT -> SIGTERM -> SIGKILL), stopping at the first stage that exits.',
-    lines: [
-      {
-        text: 'killed pid 4182 (node) via SIGTERM in 1540ms [tcp:3000]',
-        tone: 'red',
-      },
-    ],
-  },
-  {
-    id: 'tree',
-    label: 'tree',
-    command: 'garrote --tree --yes node',
-    summary:
-      'Snapshots ppid descendants, sends SIGINT to roots first, rescans before SIGTERM/SIGKILL, and skips self and ancestor processes.',
-    lines: [
-      {
-        text: 'warning: skipped pid 2019 (node): ancestor',
-        tone: 'dim',
-      },
-      {
-        text: 'killed pid 4182 (node) via SIGTERM in 1540ms [tcp:3000]',
-        tone: 'red',
-      },
-      {
-        text: 'killed pid 4195 (node) via SIGTERM in 1552ms [-]',
-        tone: 'hi',
-      },
-      {
-        text: 'killed pid 4196 (node) via SIGTERM in 1554ms [-]',
-        tone: 'hi',
-      },
-      {
-        text: 'killed pid 4211 (node) via SIGTERM in 1560ms [-]',
-        tone: 'hi',
-      },
-    ],
-  },
-  {
-    id: 'list',
-    label: 'list',
-    command: 'garrote list --ports',
-    summary: 'Read-only inspection via direct libproc and /proc reads. Never invokes lsof or ps.',
-    lines: [
-      {
-        text: '    PID |    PPID |   UID |    RSS | PORTS        | CMD',
-        tone: 'dim',
-      },
-      {
-        text: '   4182 |    4100 |   501 |    46M | tcp:3000     | node server.js',
-        tone: 'hi',
-      },
-      {
-        text: '   5810 |    5720 |   501 |    19M | tcp:5173     | vite --port 5173',
-        tone: 'hi',
-      },
-      {
-        text: '   6204 |       1 |   501 |    82M | tcp:5432     | postgres -D /opt/homebrew/var/pg',
-        tone: 'hi',
-      },
-    ],
-  },
-  {
-    id: 'json',
-    label: 'agent / json',
-    command: 'garrote --dry-run --json :3000 :8080',
-    summary:
-      'Stable v1 JSON envelope on stdout (diagnostics on stderr). Strictly non-interactive; --dry-run bypasses confirmation, while live runs with >1 name/cmd/regex matches exit 4 without prompting unless --yes is passed.',
-    lines: [
-      { text: '{', tone: 'dim' },
-      { text: '  "version": 1,', tone: 'hi' },
-      { text: '  "command": "kill",', tone: 'hi' },
-      { text: '  "status": "dry_run",', tone: 'red' },
-      { text: '  "dry_run": true,', tone: 'hi' },
-      { text: '  "results": [{', tone: 'hi' },
-      {
-        text: '    "pid": 4182, "ppid": 4100, "name": "node", "cmdline": "node server.js",',
-        tone: 'hi',
-      },
-      {
-        text: '    "ports": ["tcp:3000"], "outcome": "would_kill", "final_signal": null,',
-        tone: 'red',
-      },
-      { text: '    "stages": [], "elapsed_ms": 0, "error": null', tone: 'hi' },
-      { text: '  }],', tone: 'hi' },
-      { text: '  "skipped": [],', tone: 'dim' },
-      { text: '  "unmatched": [":8080"],', tone: 'dim' },
-      { text: '  "hidden_ports": [],', tone: 'dim' },
-      { text: '  "inaccessible_count": 14', tone: 'dim' },
-      { text: '}', tone: 'dim' },
-    ],
-  },
-];
-
-export interface GuardrailItem {
-  title: string;
-  description: string;
-  proof: string;
-}
-
-export const GUARDRAIL_ITEMS: readonly GuardrailItem[] = [
-  {
-    title: 'PID <= 1 & kernel blocked',
-    description:
-      'POSIX kill(0) and kill(-1) nuke your entire session, and Blood integer conversions wrap silently. Range-checked twice: at parse time (exit 2) and directly before kill(2) (exit 3), even under --force.',
-    proof: "garrote 1  ->  exit 2 (refused pid '1': must be in range 2..2147483647)",
-  },
-  {
-    title: 'Self, shell & agent ancestors protected',
-    description:
-      'Walks ppid up to PID 1 before resolving --tree. Running garrote node from an AI coding agent or npm script never severs its own parent terminal or runner.',
-    proof: 'garrote node  ->  skips self & ancestors, reports in skipped[]',
-  },
-  {
-    title: 'start_token PID-reuse check before kill(2)',
-    description:
-      'Captures /proc/<pid>/stat starttime on Linux and PROC_PIDTBSDINFO start timestamp on macOS. Re-verified before every signal; a recycled PID is never touched.',
-    proof: 'start_token changed  ->  outcome: "exited_before_signal"',
-  },
-  {
-    title: 'Exact EPERM & sudo diagnostics',
-    description:
-      'Reports owner uid on EPERM and reads /proc/net/tcp uid on Linux to tell you when a port is listening under root rather than falsely claiming not found.',
-    proof: 'port :80 is listening (uid=0), PID hidden — retry with sudo (exit 3)',
-  },
-];
-
-export function renderLlmsTxt(meta: SiteMeta = SITE_META): string {
-  const base = meta.siteUrl.replace(/\/$/u, '');
+function renderLlmsTxt(): string {
   return `# Garrote
 
-> Fast native process and port killer written in Blood (v${meta.toolchain}). Direct libproc and /proc syscalls, graceful --bleed escalation (SIGINT -> SIGTERM -> SIGKILL), safe --tree kill, ancestor guardrails, and a stable --json v1 contract for humans and coding agents.
+> Garrote finds and stops processes by TCP port, PID, name, command line, or regex. Use \`--dry-run\` to preview matches and \`--json\` for JSON v1.
 
-Current version: v${meta.version} (early pre-alpha, ${meta.platforms}).
+Version v${SITE_META.version}, pre-alpha (expect bugs), targeting ${SITE_META.platforms}.
 
-## Documentation
-
-- [Complete CLI & JSON Reference](${base}/index.md): Install steps, target grammar, --bleed escalation, guardrails, --json v1 schemas, exit codes, and benchmarks.
-- [POSIX Install Script](${base}/install.sh): SHA-256 verified release binary installer for macOS arm64 and Linux x86-64.
-
-## Project
-
-- [GitHub Repository](${meta.repoUrl}): Source code, tests, benchmarks, and release binaries.
-- [Benchmark Scripts](${meta.repoUrl}/tree/main/bench): Reproducible hyperfine methodology and raw results.
-- [Blood Programming Language](${meta.bloodUrl}): Systems language powering Garrote.
-
-## Quick Commands
-
+Quick commands:
 - Free a TCP port: \`garrote :3000\`
 - Inspect listening ports as JSON: \`garrote list --ports --json\`
 - Preview kill plan without sending signals: \`garrote --dry-run --json :3000\`
-- Kill a process tree non-interactively: \`garrote --tree --yes node\`
-- Fire-and-forget reload signal: \`garrote -s HUP nginx\`
+- Preview a listener and its descendants: \`garrote --tree --dry-run :3000\`
+- Send a reload signal to a PID without waiting: \`garrote -s HUP pid:12345\`
+
+## Documentation
+
+- [Complete CLI and JSON reference](${SITE_ORIGIN}/index.md): Install steps, target grammar, --bleed escalation, guardrails, --json v1 schemas, exit codes, and benchmarks.
+- [POSIX install script](${SITE_ORIGIN}/install.sh): SHA-256 verified release binary installer for ${SITE_META.platforms}.
+
+## Project
+
+- [GitHub repository](${SITE_META.repoUrl}): Source code, tests, benchmarks, and release binaries.
+- [Benchmark scripts](${BENCH_URL}): Hyperfine scripts and benchmark summaries.
+- [Blood](${SITE_META.bloodUrl}): Systems language Garrote is written in.
 `;
 }
 
-export function renderIndexMarkdown(
-  meta: SiteMeta = SITE_META,
-  benchmarks: BenchmarkData = BENCHMARK_DATA
-): string {
-  const base = meta.siteUrl.replace(/\/$/u, '');
-
-  const benchmarkSection = benchmarks.measured
-    ? benchmarks.categories
-        .filter(cat => cat.rows.length > 0)
-        .map(cat => {
-          const hasComparison = cat.rows.some(r => r.rivalValue !== null);
-          if (hasComparison) {
-            const lines = [
-              `### ${cat.label.toUpperCase()}`,
-              '',
-              cat.headline,
-              '',
-              `| Baseline | garrote | Baseline time | Speedup |`,
-              `| --- | --- | --- | --- |`,
-              ...cat.rows
-                .filter(row => row.rivalValue !== null)
-                .map(
-                  row =>
-                    `| \`${escapeMarkdownTableCell(row.rival!)}\` | ${formatMetric(row.garroteValue, row.unit)} | ${formatMetric(row.rivalValue!, row.unit)} | ${formatMultiplier(row.speedup, cat.lowerIsBetter)} |`
-                ),
-            ];
-            return lines.join('\n');
-          }
-          const row = cat.rows[0]!;
-          const detail =
-            row.bytes === undefined
-              ? `${formatMetric(row.garroteValue, row.unit)} mean${row.stddev === undefined ? '' : ` (± ${row.stddev.toFixed(2)} ${row.unit})`}${row.median === undefined ? '' : `, ${formatMetric(row.median, row.unit)} median`}`
-              : `${(row.bytes / (1024 * 1024)).toFixed(2)} MiB (${row.bytes.toLocaleString('en-US')} bytes)`;
-          return [
-            `### ${cat.label.toUpperCase()}`,
-            '',
-            cat.headline,
-            '',
-            `- \`${row.label}\`: **${detail}**`,
-          ].join('\n');
-        })
-        .join('\n\n')
-    : `${benchmarks.note}\n\nMethodology and scripts: [bench/](${meta.repoUrl}/tree/main/bench)`;
+function renderIndexMarkdown(): string {
+  const benchmarkSection = renderBenchmarksMarkdown(BENCHMARK_DATA, BENCH_URL);
 
   return `# Garrote
 
-> A stupidly fast process and port killer with graceful \`--bleed\` escalation, safe \`--tree\` kill, and zero footguns on by default. Written in Blood.
+> Garrote is a native process and port killer for macOS and Linux written in [Blood](${SITE_META.bloodUrl}).
 
-- Version: \`v${meta.version}\` (early pre-alpha, built with Blood \`v${meta.toolchain}\`)
-- Platforms: ${meta.platforms}
-- Source: ${meta.repoUrl}
-- Index: ${base}/llms.txt
-- Installer: ${base}/install.sh
+- Version: \`v${SITE_META.version}\`, pre-alpha (expect bugs), built with Blood \`v${SITE_META.toolchain}\`
+- Platforms: ${SITE_META.platforms}
+- Source: ${SITE_META.repoUrl}
+- Index: ${SITE_ORIGIN}/llms.txt
+- Installer: ${SITE_ORIGIN}/install.sh
 
 ## Install
-
-### Agent setup prompt
-
-\`\`\`text
-${getAgentInstallPrompt(meta)}
-\`\`\`
 
 ### Homebrew
 
 \`\`\`sh
-${getHomebrewInstallCommand(meta)}
+${HOMEBREW_INSTALL_COMMAND}
 \`\`\`
 
 ### Shell installer
 
 \`\`\`sh
-${getShellInstallCommand(meta)}
+${SHELL_INSTALL_COMMAND}
 \`\`\`
+
+The installer checks the archive checksum and runs \`garrote --version\` before replacing \`~/.local/bin/garrote\`. Set \`GARROTE_INSTALL_DIR\` to choose another directory or \`GARROTE_VERSION=vX.Y.Z\` to pin a release.
 
 ### Build from source
 
+Install Make, Clang, and Blood \`v${SITE_META.toolchain}\`. On Linux, install \`lld\` for link-time optimization.
+
 \`\`\`sh
-git clone ${meta.repoUrl} && cd garrote && blood pkg fetch && BLOOD_CPU=generic blood build garrote.main --release -o garrote
+git clone ${SITE_META.repoUrl}
+cd garrote
+blood pkg fetch
+make build-blood
+./garrote --version
 \`\`\`
 
-## CLI Grammar
+Use \`./garrote\` in this directory or copy the binary to a directory on your \`PATH\` to run \`garrote\` from anywhere.
+
+## CLI grammar
 
 \`\`\`text
 garrote [KILL_FLAGS] [--] <TARGET>...
 garrote list [LIST_FLAGS] [--] [TARGET]...
-garrote --help | --version
+garrote -h | --help | -V | --version
 \`\`\`
 
-\`list\` is parsed as a subcommand only when it is the first positional token before \`--\` with no kill-only flags before it. Use \`garrote -- list\` or \`garrote name:list\` to target a process literally named \`list\`.
+\`list\` is parsed as a subcommand in the first positional argument unless preceded by \`--\`. Use \`garrote -- list\`, \`garrote -9 -- list\`, or \`garrote name:list\` to pass \`list\` as a name substring target instead of invoking the \`list\` subcommand.
 
-### Target Resolution
+### Target resolution
 
-Multiple targets are resolved and deduplicated by \`(pid, start_token)\`.
+Garrote deduplicates matches by \`(pid, start_token)\`. If a name, command line, or regex matches several eligible processes, Garrote prompts on a TTY. Without a TTY or with \`--json\`, it exits \`4\` unless you pass \`--yes\`. PID and port targets skip this prompt, even if a port has multiple listeners. A dry run never prompts.
 
-| Syntax | Meaning |
-| --- | --- |
-| \`port:3000\` | Processes listening on TCP port 3000 |
-| \`tcp:3000\` | TCP \`LISTEN\` sockets on port 3000 |
-| \`pid:12345\` | Exact PID (\`2..=2147483647\`; \`<= 1\` rejected with exit 2) |
-| \`name:node\` | Case-insensitive substring on process name |
-| \`cmd:vite\` | Case-insensitive substring on full command line |
-| \`re:^node.*api$\` | Regex match on full command line |
-| \`:3000\` | Shorthand for \`port:3000\` |
-| \`12345\` | Shorthand for \`pid:12345\` |
-| \`/node.*api/\` | Shorthand for \`re:node.*api\` |
-| \`node\` | Shorthand for \`name:node\` (or \`cmd:node\` with \`-f\` / \`--full\`). Executes immediately when 1 process matches; prompts (or exits 4 in non-TTY / \`--json\`) when >1 processes match |
+| Syntax | Shorthand | Meaning |
+| --- | --- | --- |
+| \`port:3000\`, \`tcp:3000\` | \`:3000\` | Processes listening on TCP port 3000 (\`LISTEN\`) |
+| \`pid:12345\` | \`12345\` | Exact PID from \`2\` to \`2147483647\`. PID \`<= 1\` exits \`2\`. |
+| \`name:node\` | \`node\` | Case-insensitive substring on process name (bare text switches to \`cmdline\` with \`-f\` or \`--full\`) |
+| \`cmd:vite\` | None | Case-insensitive substring on full command line |
+| \`re:^node.*api$\` | \`/^node.*api$/\` | Regex match on full command line |
 
-### Kill Flags
+### Kill flags
 
 | Flag | Default | Behavior |
 | --- | --- | --- |
-| \`--bleed\` | On | Escalate \`SIGINT\` (T1 = 37.5% = 1500ms) -> \`SIGTERM\` (T2 = 62.5% = 2500ms) -> \`SIGKILL\` (wait up to 1000ms) |
+| \`--bleed\` | On | Escalate \`SIGINT\` (1500ms, 37.5%), then \`SIGTERM\` (2500ms, 62.5%), then \`SIGKILL\` with up to a 1000ms exit wait |
 | \`-9\`, \`--force\` | Off | Skip escalation, send \`SIGKILL\` immediately, wait up to 1000ms for exit |
-| \`-s\`, \`--signal <SIG>\` | Unset | Fire-and-forget: send one signal (name like \`HUP\`/\`TERM\`/\`USR1\` or \`1..=31\`) and exit without waiting |
-| \`--timeout <DUR>\` | \`4s\` | Escalation budget (\`100ms..24h\`, e.g. \`500ms\`, \`10s\`, \`1m\`) |
-| \`-t\`, \`--tree\` | Off | Recursively terminate \`ppid\` descendants with rescan between stages and parent-first \`SIGKILL\` |
-| \`-f\`, \`--full\` | Off | Match bare text targets against full \`cmdline\` |
-| \`-y\`, \`--yes\` | Off | Skip confirmation when a name/cmd/regex target matches >1 processes (1 match and \`--dry-run\` bypass confirmation; required for live >1 matches in non-TTY / \`--json\`) |
-| \`-i\`, \`--interactive\` | Off | Force confirmation prompt even for a single match |
+| \`-s\`, \`--signal <SIG>\` | Unset | Send one signal (\`HUP\`, \`INT\`, \`QUIT\`, \`KILL\`, \`USR1\`, \`USR2\`, \`TERM\`, optional \`SIG\` prefix, or \`1..31\`) and exit without waiting |
+| \`--timeout <DUR>\` | \`4s\` | Escalation budget from \`100ms\` to \`24h\`, such as \`500ms\`, \`10s\`, or \`1m\` |
+| \`-t\`, \`--tree\` | Off | Include \`ppid\` descendants recursively (with stage rescans under \`--bleed\` and parent-first \`SIGKILL\`). Selecting numbered rows at a TTY prompt disables further descendant expansion. |
+| \`-f\`, \`--full\` | Off | Match bare text targets against full \`cmdline\` and disable output truncation |
+| \`-y\`, \`--yes\` | Off | Confirm all matches without prompting |
+| \`-i\`, \`--interactive\` | Off | Prompt even for one match. Exits \`4\` without a TTY. A failed refresh after confirmation exits \`3\` without sending signals. |
 | \`-n\`, \`--dry-run\` | Off | Resolve targets and run guardrails without sending any signals |
-| \`--json\` | Off | Emit JSON v1 on stdout, diagnostics on stderr; always non-interactive |
-| \`-q\`, \`--quiet\` | Off | Suppress stdout on success |
+| \`--json\` | Off | Emit JSON v1 (including errors, warnings, and metadata) on stdout. Always non-interactive. |
+| \`-q\`, \`--quiet\` | Off | Suppress stdout result lines |
+| \`-h\`, \`--help\` | Off | Print usage and exit \`0\` |
+| \`-V\`, \`--version\` | Off | Print \`garrote ${SITE_META.version}\` and exit \`0\` |
 
-### List Flags (\`garrote list\`)
+The following flag combinations exit \`2\`.
+
+- \`--bleed\`, \`-9\` or \`--force\`, and \`-s\` or \`--signal\` are mutually exclusive. \`--timeout\` only applies to \`--bleed\`.
+- \`-y\` or \`--yes\` conflicts with \`-i\` or \`--interactive\`.
+- \`--json\` conflicts with \`-i\` or \`--interactive\` and \`-q\` or \`--quiet\`.
+
+### List flags
 
 | Flag | Default | Behavior |
 | --- | --- | --- |
-| \`--ports\` | Off | Show only processes listening on ports (\`LISTEN\`) |
-| \`-t\`, \`--tree\` | Off | Render child process trees under matched roots |
-| \`-f\`, \`--full\` | Off | Match bare text filters against full \`cmdline\` without truncating output |
+| \`--ports\` | Off | Show only processes listening on TCP ports (\`LISTEN\`) |
+| \`-t\`, \`--tree\` | Off | Render the full process tree, or descendant subtrees under matched targets |
+| \`-f\`, \`--full\` | Off | Match bare text filters against full \`cmdline\` and disable output truncation |
 | \`--json\` | Off | Emit JSON v1 \`list\` payload including \`hidden_ports\` and \`inaccessible_count\` |
 
-## How \`--bleed\` Works
+## How \`--bleed\` works
 
-1. **Stage 1 (\`SIGINT\`, T1 = 37.5% / 1500ms):** Sent to root process(es). On Linux, \`/proc/<pid>/status\` \`SigIgn\` bit 1 (\`0x2\`) is checked at zero extra cost; processes ignoring \`SIGINT\` skip T1 straight to \`SIGTERM\`.
-2. **Stage 2 (\`SIGTERM\`, T2 = 62.5% / 2500ms):** Polled with lightweight backoff (\`10ms -> 20ms -> 40ms -> 50ms\`) via \`kill(pid, 0)\` + \`start_token\`. Under \`--tree\`, descendants are rescanned before sending \`SIGTERM\` to catch workers respawned during T1.
-3. **Stage 3 (\`SIGKILL\`, up to 1000ms confirmation):** Rescans \`--tree\` once more, verifies \`start_token\` before every \`kill(2)\`, and kills parent before children so supervisors cannot respawn workers.
-4. **Ctrl-C (\`SIGINT\`):** Interrupts \`nanosleep(2)\` immediately (\`EINTR\`) and exits \`130\` with a report of signals already delivered.
+${BLEED_STAGE_STEPS.filter(step => step.id !== 'token')
+  .map(step => `- **${step.headline}** ${step.detail}`)
+  .join('\n')}
+- **Ctrl-C.** ${BLEED_CTRL_C_NOTE}
 
-## Guardrails (Zero Footguns)
+## Guardrails
 
-${GUARDRAIL_ITEMS.map(item => `- **${item.title}:** ${item.description} (\`${item.proof}\`)`).join('\n')}
+${GUARDRAIL_ITEMS.map(item => `- **${item.title}.** ${item.description} Example: \`${item.proof}\`.`).join('\n')}
 
-## JSON Contract (v1)
+If the parent chain is incomplete, Garrote blocks potential ancestors with \`blocked_guardrail\`. Linux start times are monotonic, so targets newer than the oldest process in the visible chain remain eligible. On macOS, a broken chain blocks all signals.
 
-### Kill / Dry-run / Needs Confirmation (\`garrote :3000 :8080 --json\`)
+The daemon check covers \`WindowServer\`, \`loginwindow\`, \`kernel_task\`, \`coreaudiod\`, and \`opendirectoryd\` on macOS, and \`systemd-journald\`, \`systemd-journal\`, \`dbus-daemon\`, \`sshd\`, \`sshd-session\`, and \`sshd-auth\` on Linux. Before the first signal, protected matches appear in \`skipped[]\`. If a process becomes protected after a signal, its result is \`blocked_guardrail\`.
+
+Garrote reports the owner UID on \`EPERM\`. Linux can also report a listening port without a visible PID in \`hidden_ports[]\`. A process that Garrote cannot inspect during discovery can be absent from matches. The diagnostic \`inaccessible_count\` alone does not change the exit code. With no targets, \`garrote list --ports\` can return \`0\` even with hidden listeners. If you need elevated access and sudo cannot find Garrote, use its full path. Review the matches with \`--dry-run\` first.
+
+## JSON v1 contract
+
+### Kill, dry-run, and needs confirmation
+
+Example: \`garrote :3000 :8080 --json\`.
 
 \`\`\`json
 {
@@ -375,15 +188,24 @@ ${GUARDRAIL_ITEMS.map(item => `- **${item.title}:** ${item.description} (\`${ite
 }
 \`\`\`
 
-\`status\` precedence for \`kill\`:
-1. \`"interrupted"\` (exit \`130\`) if \`SIGINT\` arrived during target resolution, confirmation, or signal execution.
-2. \`"not_found"\` (exit \`1\`) if nothing matched and no blocked, skipped, or hidden-port entries exist.
-3. \`"partial_error"\` (exit \`3\`) if zero killable candidates remain (all targets were blocked by guardrails, zombies, skipped, or hidden ports).
-4. Under \`--dry-run\` (which bypasses confirmation), \`"partial_error"\` (exit \`3\`) when \`hidden_ports\` or error results exist, otherwise \`"dry_run"\` (exit \`0\`).
-5. \`"needs_confirmation"\` (exit \`4\`) when live ambiguous \`>1\` matches require confirmation in non-TTY or \`--json\` without \`--yes\` (evaluated before execution even when \`hidden_ports\` or blocked results are also present).
-6. After execution, \`"partial_error"\` (exit \`3\`) when \`hidden_ports\` is non-empty (for example \`{"port": 80, "proto": "tcp", "owner_uid": 0, "hint": "retry with sudo"}\`) or any result has an error \`outcome\` (\`permission_denied\`, \`blocked_guardrail\`, \`zombie\`, \`survived_sigkill\`), otherwise \`"ok"\` (exit \`0\`). Guardrailed matches (for example \`{"pid": 2019, "name": "node", "reason": "ancestor"}\` or \`protected_daemon\`) are recorded in \`skipped\`.
+\`results[].outcome\` values:
+- Non-error outcomes: \`"killed"\`, \`"signal_sent"\`, \`"would_kill"\`, \`"needs_confirmation"\`, \`"exited_before_signal"\`, \`"interrupted"\`.
+- Error outcomes: \`"permission_denied"\`, \`"blocked_guardrail"\`, \`"zombie"\`, \`"survived_sigkill"\`, \`"signal_failed"\`.
+- \`skipped[]\` entries: \`{"pid": number, "name": string, "reason": "self" | "ancestor" | "protected_daemon"}\`.
+- \`hidden_ports[]\` entries: \`{"port": number, "proto": "tcp", "owner_uid": number, "hint": string}\`.
 
-### List (\`garrote list --ports --json\`)
+\`status\` precedence for \`kill\`:
+1. \`"interrupted"\` (exit \`130\`) when \`SIGINT\` arrives during target resolution or signal execution (\`SIGINT\` during a TTY confirmation prompt also exits \`130\` without JSON output).
+2. \`"partial_error"\` (exit \`3\`) with empty arrays if initial process enumeration fails. A failed rescan during \`--bleed\` marks affected targets \`"blocked_guardrail"\` and follows rule 7.
+3. \`"not_found"\` (exit \`1\`) when nothing matched and no blocked, skipped, or hidden-port entries exist.
+4. \`"partial_error"\` (exit \`3\`) when zero killable targets remain because all matches were blocked, zombies, skipped, or hidden ports.
+5. Under \`--dry-run\`, which bypasses confirmation, \`"partial_error"\` (exit \`3\`) when \`hidden_ports\` or error results exist, otherwise \`"dry_run"\` (exit \`0\`).
+6. \`"needs_confirmation"\` (exit \`4\`) for an ambiguous match without \`--yes\`. This takes precedence over hidden ports and per-target errors. No signals are sent.
+7. After execution, \`"partial_error"\` (exit \`3\`) when \`hidden_ports\` is non-empty or any result has an error \`outcome\`. Otherwise \`"ok"\` (exit \`0\`). Skipped guardrailed matches, such as \`ancestor\` or \`protected_daemon\`, appear in \`skipped\`.
+
+### List
+
+Example: \`garrote list --ports --json\`.
 
 \`\`\`json
 {
@@ -408,7 +230,17 @@ ${GUARDRAIL_ITEMS.map(item => `- **${item.title}:** ${item.description} (\`${ite
 }
 \`\`\`
 
-### CLI Error (exit 2, e.g. \`garrote --json 1\`)
+\`list\` \`status\` values:
+- \`"ok"\` (exit \`0\`)
+- \`"not_found"\` (exit \`1\`) when targets were given and nothing matched
+- \`"partial_error"\` (exit \`3\`) when process enumeration fails (empty arrays) or when targets hit \`hidden_ports\`
+- \`"interrupted"\` (exit \`130\`)
+
+\`processes[].state\` values: \`"alive"\`, \`"zombie"\`, \`"stopped"\`, \`"other"\`.
+
+### CLI error
+
+Example: \`garrote --json 1\` (exit \`2\`).
 
 \`\`\`json
 {
@@ -419,31 +251,23 @@ ${GUARDRAIL_ITEMS.map(item => `- **${item.title}:** ${item.description} (\`${ite
 }
 \`\`\`
 
-## Exit Codes
+## Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| \`0\` | Success, user canceled TTY prompt, \`--dry-run\` succeeded, \`list\` without target, or partial multi-target match (with warning on stderr) |
+| \`0\` | Success, \`--dry-run\` ok, canceled TTY prompt (\`n\`, empty Enter, or \`Ctrl-D\`), \`list\` without targets, or partial multi-target match (stderr warning in text mode, \`unmatched[]\` in \`--json\` mode) |
 | \`1\` | No matching targets found |
-| \`2\` | Invalid CLI arguments, conflicting flags, invalid PID/port/regex/signal, or \`--timeout\` outside \`100ms..24h\` |
-| \`3\` | Partial or full failure: \`EPERM\`, hidden Linux port requiring \`sudo\`, all targets blocked by guardrails, zombie process, or process survived \`SIGKILL\` |
-| \`4\` | Confirmation required in non-TTY mode or with \`--json\` (name/cmd/regex target matched >1 processes without \`--yes\`) |
-| \`130\` | Interrupted by user (\`Ctrl-C\` / \`SIGINT\`) |
+| \`2\` | Missing or invalid CLI arguments, conflicting flags, invalid PID, port, regex, or signal, or \`--timeout\` outside \`100ms\` to \`24h\` |
+| \`3\` | Process enumeration failed, a targeted Linux listener had a hidden PID, all matches were skipped, or a target was blocked, already a zombie, denied permission, failed to receive a signal, or survived \`SIGKILL\`. TTY and stdout errors also exit \`3\`, except for broken pipes (\`EPIPE\`). |
+| \`4\` | Confirmation required without a TTY or in JSON mode. See [Target resolution](#target-resolution) and [Kill flags](#kill-flags). |
+| \`130\` | Interrupted by user (\`Ctrl-C\`, \`SIGINT\`) |
 
 ## Benchmarks
 
 ${benchmarkSection}
-
-## Links
-
-- [Agent Index (/llms.txt)](${base}/llms.txt)
-- [Install Script (/install.sh)](${base}/install.sh)
-- [GitHub](${meta.repoUrl})
-- [Blood Programming Language](${meta.bloodUrl})
 `;
 }
 
-export function renderNotFoundMarkdown(meta: SiteMeta = SITE_META): string {
-  const base = meta.siteUrl.replace(/\/$/u, '');
-  return `# Not found\n\nSee [Garrote index](${base}/llms.txt).\n`;
-}
+export const INDEX_MARKDOWN = renderIndexMarkdown();
+export const LLMS_TXT = renderLlmsTxt();
+export const NOT_FOUND_MARKDOWN = `# Not found\n\nSee [Garrote index](${SITE_ORIGIN}/llms.txt).\n`;

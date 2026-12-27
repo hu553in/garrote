@@ -1,0 +1,1205 @@
+namespace garrote
+
+test "guardrails: start_token mismatch and unavailable metadata refuse signaling" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState {}
+        st.procs.push(mk_proc(500, 1, "ephemeral", "node old.js"))
+        st.token_overrides.push((500, .Token(999999999u64)))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["500", "--json"]) == 0u8
+        assert FakePlatformControl.sent_signals().len() == 0u64
+        let wire = decode_kill_wire_stdout()?
+        assert wire.status == "ok"
+        assert wire.results[0u64].outcome == "exited_before_signal"
+        let rep = decode_kill_stdout()?
+        assert rep.results[0u64].final_signal == .None
+        assert rep.results[0u64].stages.len() == 0u64
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState {}
+        st.procs.push(mk_proc(3500, 1, "hidden", "hidden"))
+        st.token_overrides.push((3500, .Unavailable))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["-9", "pid:3500", "--json"]) == 3u8
+        assert FakePlatformControl.sent_signals().len() == 0u64
+        let rep = decode_kill_stdout()?
+        assert rep.status == .PartialError
+        assert rep.results[0u64].outcome == .BlockedGuardrail
+    }
+}
+
+test "guardrails: explicit self and grandparent ancestor are hard-blocked" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState { self_pid: 9000 }
+        st.procs.push(mk_proc(9000, 8999, "garrote", "garrote 9000"))
+        st.procs.push(mk_proc(8999, 8998, "zsh", "zsh"))
+        st.procs.push(mk_proc(8998, 1, "agent", "opencode"))
+        st.ports.push(PortBinding { pid: 8998, owner_uid: 501u32, local_port: 3000u16 })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["9000", "pid:8998", "--json"]) == 3u8
+        assert FakePlatformControl.sent_signals().len() == 0u64
+        let rep = decode_kill_stdout()?
+        assert rep.status == .PartialError
+        assert rep.results.len() == 2u64
+        assert rep.results[0u64].outcome == .BlockedGuardrail
+        assert rep.results[1u64].outcome == .BlockedGuardrail
+        assert rep.results[1u64].ports == ["tcp:3000"]
+    }
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState { self_pid: 9000, os: .Linux }
+        st.procs.push(mk_proc(9000, 8999, "garrote", "garrote"))
+        st.procs.push(mk_proc(8999, 8998, "sh", "sh"))
+        st.procs.push(mk_proc(8997, 1, "agent", "agent"))
+        let peer = mk_proc(9010, 1, "peer", "peer")
+        peer.start_token = st.procs[1u64].start_token
+        st.procs.push(peer)
+        st.procs.push(mk_proc(9020, 1, "server", "server"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["-9", "8997", "9010", "9020", "--json"]) == 3u8
+        assert [s.pid for s in FakePlatformControl.sent_signals()] == [9020]
+        let rep = decode_kill_stdout()?
+        assert rep.results.filter({ r => r.outcome == .BlockedGuardrail }).len() == 2u64
+    }
+
+    let pid1_cases: Vec<(str, bool)> = [
+        ("-9", false),
+        ("--dry-run", true),
+    ]
+    for (flag, expected_dry_run) in pid1_cases {
+        provide { Platform.Fake, std.sys.Stdio.Capture } {
+            let st = FakeState { self_pid: 9000 }
+            st.procs.push(mk_proc(1, 0, "init", "/sbin/init"))
+            FakePlatformControl.set_state(move st)
+
+            assert run_cli([flag.clone(), "init", "--json"]) == 3u8
+            assert FakePlatformControl.sent_signals().is_empty()
+            let rep = decode_kill_stdout()?
+            assert rep.status == .PartialError
+            assert rep.dry_run == expected_dry_run
+            assert rep.results.len() == 1u64
+            assert rep.results[0u64].pid == 1
+            assert rep.results[0u64].outcome == .BlockedGuardrail
+        }
+    }
+}
+
+priv fn linux_caller_chain() -> FakeState {
+    let st = FakeState { os: .Linux }
+    st.procs.push(mk_proc(900, 1, "session", "session"))
+    st.procs.push(mk_proc(903, 900, "sh", "sh"))
+    st.procs.push(mk_proc(st.self_pid, 903, "garrote", "garrote"))
+    st
+}
+
+test "guardrails: a broken caller chain blocks possible ancestors even when missing from a new snapshot" {
+    let cases: Vec<(u64, Vec<str>)> = [
+        (300u64, ["--tree", "-i", "--timeout", "400ms", "901"]),
+        (0u64, ["--tree", "-i", "--timeout", "400ms", "901"]),
+        (0u64, ["--tree", "--timeout", "400ms", "901", "904"]),
+        (0u64, ["--timeout", "400ms", "901", "902", "904", "905"]),
+    ]
+    for (prompt_ms, args) in cases {
+        provide { Platform.Fake, std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            let st = linux_caller_chain()
+            st.tty_lines = [.Line("1,2,3,4")]
+            st.tty_on_read_advance_ms = prompt_ms
+            st.procs.push(mk_proc(901, 1, "root", "root"))
+            st.procs.push(mk_proc(902, 901, "branch", "branch"))
+            st.procs.push(mk_proc(904, 902, "worker", "worker"))
+            st.procs.push(mk_proc(905, 904, "leaf", "leaf"))
+            for pid in [901i32, 902, 904, 905] {
+                ignore_int_term(mut st, pid)
+            }
+            st.events.push(ScheduledEvent { at_ms: 200u64, event: .HideInSnapshot { pid: 900, hidden: true } })
+            st.events.push(ScheduledEvent { at_ms: 200u64, event: .HideInSnapshot { pid: 902, hidden: true } })
+            FakePlatformControl.set_state(move st)
+
+            assert run_cli(args) == 3u8
+            let sent = FakePlatformControl.sent_signals()
+            assert [s.pid for s in sent if s.sig == std.sys.SIGKILL] == [904, 905]
+            assert sent.all({ s => s.at_ms < 200u64 || s.pid == 904 || s.pid == 905 })
+            assert FakePlatformControl.alive_pids() == [900, 903, 9000, 901, 902]
+        }
+    }
+}
+
+test "guardrails: an exited parent does not block a live worker missing from the snapshot" {
+    for denied in [false, true] {
+        provide { Platform.Fake, std.sys.Stdio.Capture } {
+            let st = linux_caller_chain()
+            st.procs.push(mk_proc(901, 1, "root", "root"))
+            st.procs.push(mk_proc(904, 901, "worker", "worker"))
+            if denied {
+                st.rules.push(.DenyPermission { pid: 901 })
+                st.rules.push(.IgnoreSignal { pid: 904, sig: sig_int() })
+                st.events.push(ScheduledEvent { at_ms: 80u64, event: .Exit(901) })
+            }
+            st.events.push(ScheduledEvent { at_ms: 100u64, event: .HideInSnapshot { pid: 900, hidden: true } })
+            st.events.push(ScheduledEvent { at_ms: 100u64, event: .HideInSnapshot { pid: 904, hidden: true } })
+            FakePlatformControl.set_state(move st)
+
+            let expected = if denied { 3u8 } else { 0u8 }
+            assert run_cli(["--tree", "--timeout", "400ms", "901", "--json"]) == expected
+            let rep = decode_kill_stdout()?
+            assert rep.results.any({ r => r.pid == 904 && r.outcome == .Killed && r.final_signal == .Some("SIGTERM") })
+            assert !FakePlatformControl.alive_pids().contains(904)
+        }
+    }
+}
+
+test "guardrails: a later wave preserves the exit wait after SIGKILL" {
+    for tree in [false, true] {
+        provide { Platform.Fake, std.sys.Stdio.Capture } {
+            let st = linux_caller_chain()
+            let early = mk_proc(901, 1, "early", "early")
+            early.sig_ign_mask = 2u64
+            st.procs.push(early)
+            st.procs.push(mk_proc(904, 1, "late", "late"))
+            st.rules.push(.IgnoreSignal { pid: 901, sig: sig_term() })
+            st.rules.push(.SurviveSigkill { pid: 901 })
+            ignore_int_term(mut st, 904)
+            st.events.push(ScheduledEvent { at_ms: 300u64, event: .HideInSnapshot { pid: 900, hidden: true } })
+            st.events.push(ScheduledEvent { at_ms: 500u64, event: .Exit(901) })
+            FakePlatformControl.set_state(move st)
+
+            let args: Vec<str> = ["--json", "--timeout", "400ms", "901", "904"]
+            if tree {
+                args.push("--tree")
+            }
+            assert run_cli(args) == 0u8
+            let rep = decode_kill_stdout()?
+            assert rep.results.any({ r =>
+                r.pid == 901 && r.outcome == .Killed && r.stages == ["SIGTERM", "SIGKILL"] && r.elapsed_ms >= 500u64
+            })
+            assert !FakePlatformControl.alive_pids().contains(901)
+        }
+    }
+}
+
+test "guardrails: a waiting target keeps its last observed name if it disappears before SIGKILL" {
+    for tree in [false, true] {
+        provide { Platform.Fake, std.sys.Stdio.Capture } {
+            let st = FakeState { os: .Linux }
+            let helper = mk_proc(901, 1, "helper", "helper")
+            helper.sig_ign_mask = 2u64
+            st.procs.push(helper)
+            st.procs.push(mk_proc(904, 1, "other", "other"))
+            st.rules.push(.IgnoreSignal { pid: 901, sig: sig_term() })
+            ignore_int_term(mut st, 904)
+            st.events.push(ScheduledEvent { at_ms: 100u64, event: .Exec { pid: 901, name: "sshd", cmdline: "sshd" } })
+            st.events.push(ScheduledEvent { at_ms: 200u64, event: .HideInSnapshot { pid: 901, hidden: true } })
+            FakePlatformControl.set_state(move st)
+
+            let args: Vec<str> = ["--json", "--timeout", "400ms", "name:helper", "904"]
+            if tree {
+                args.push("--tree")
+            }
+            assert run_cli(args) == 3u8
+            let rep = decode_kill_stdout()?
+            assert rep.results.any({ r =>
+                r.pid == 901 && r.name == "sshd" && r.outcome == .BlockedGuardrail && r.stages == ["SIGTERM"]
+            })
+            assert FakePlatformControl.alive_pids() == [901]
+        }
+    }
+}
+
+test "guardrails: a denied parent does not block a worker after the caller chain recovers" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = linux_caller_chain()
+        st.procs.push(mk_proc(901, 1, "root", "root"))
+        st.procs.push(mk_proc(904, 901, "worker", "worker"))
+        let early = mk_proc(905, 1, "early", "early")
+        early.sig_ign_mask = 2u64
+        st.procs.push(early)
+        st.rules.push(.DenyPermission { pid: 901 })
+        ignore_int_term(mut st, 904)
+        ignore_int_term(mut st, 905)
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .HideInSnapshot { pid: 900, hidden: true } })
+        st.events.push(ScheduledEvent { at_ms: 300u64, event: .HideInSnapshot { pid: 900, hidden: false } })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "--timeout", "400ms", "901", "905", "--json"]) == 3u8
+        let sent = FakePlatformControl.sent_signals()
+        assert [(s.pid, s.at_ms) for s in sent if s.sig == std.sys.SIGKILL] == [(905, 250u64), (904, 400u64)]
+        assert [s.sig for s in sent if s.pid == 901] == [sig_int()]
+    }
+}
+
+test "guardrails: a hidden denied parent keeps its last observed link to a protected daemon" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState { os: .Linux }
+        let sup = mk_proc(880, 1, "sup", "sup")
+        sup.sig_ign_mask = 2u64
+        st.procs.push(sup)
+        st.procs.push(mk_proc(890, 880, "branch", "branch"))
+        st.procs.push(mk_proc(901, 890, "parent", "parent"))
+        st.procs.push(mk_proc(904, 901, "worker", "worker"))
+        st.rules.push(.IgnoreSignal { pid: 880, sig: sig_term() })
+        st.rules.push(.DenyPermission { pid: 901 })
+        ignore_int_term(mut st, 904)
+        st.events.push(ScheduledEvent { at_ms: 100u64, event: .Reparent { pid: 901, ppid: 880 } })
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .Exec { pid: 880, name: "sshd", cmdline: "sshd" } })
+        st.events.push(ScheduledEvent { at_ms: 300u64, event: .HideInSnapshot { pid: 901, hidden: true } })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "--timeout", "400ms", "name:sup", "--json"]) == 3u8
+        let rep = decode_kill_stdout()?
+        assert rep.results.any({ r => r.pid == 901 && r.outcome == .PermissionDenied && r.ppid == 890 })
+        assert rep.results.any({ r =>
+            r.pid == 904 && r.outcome == .BlockedGuardrail && r.stages == ["SIGINT", "SIGTERM"]
+        })
+        assert FakePlatformControl.alive_pids() == [880, 901, 904]
+    }
+}
+
+@derive(std.Json)
+priv struct WireSkipped {
+    pid: i32
+    reason: str
+}
+
+@derive(std.Json)
+priv struct WireSkippedEnvelope {
+    skipped: Vec<WireSkipped>
+}
+
+test "guardrails: name matches skip self, ancestor, and OS-specific protected daemons; explicit pid overrides daemon only" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState { self_pid: 9000, os: .MacOs }
+        st.procs.push(mk_proc(9000, 8999, "node-garrote", "garrote"))
+        st.procs.push(mk_proc(8999, 1, "node", "node agent"))
+        st.procs.push(mk_proc(120, 1, "WindowServer", "WindowServer"))
+        st.procs.push(mk_proc(121, 1, "loginwindow", "loginwindow"))
+        st.procs.push(mk_proc(122, 1, "kernel_task", "kernel_task"))
+        st.procs.push(mk_proc(123, 1, "coreaudiod", "coreaudiod"))
+        st.procs.push(mk_proc(124, 1, "opendirectoryd", "opendirectoryd"))
+        st.procs.push(mk_proc(601, 1, "node", "node app.js"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli([
+            "WindowServer",
+            "loginwindow",
+            "kernel_task",
+            "coreaudiod",
+            "opendirectoryd",
+            "node",
+            "--json",
+        ]) == 0u8
+        let raw_json = std.sys.Stdio.Capture.stdout_text()?
+        let wire = std.json.decode<WireSkippedEnvelope>(raw_json)?
+        assert wire.skipped.len() == 7u64
+        assert wire.skipped.any({ sk => sk.pid == 9000 && sk.reason == "self" })
+        assert wire.skipped.any({ sk => sk.pid == 8999 && sk.reason == "ancestor" })
+        for dpid in [120i32, 121, 122, 123, 124] {
+            assert wire.skipped.any({ sk => sk.pid == dpid && sk.reason == "protected_daemon" })
+        }
+        let rep = decode_kill_stdout()?
+        assert rep.status == .Ok
+        assert rep.results.len() == 1u64
+        assert rep.results[0u64].pid == 601
+        assert FakePlatformControl.sent_signals() == [RecordedSignal { pid: 601, sig: sig_int(), at_ms: 0u64 }]
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState { os: .Linux }
+        st.procs.push(mk_proc(120, 1, "sshd", "/usr/sbin/sshd"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["sshd", ":9999"]) == 3u8
+        assert FakePlatformControl.sent_signals().len() == 0u64
+        let err_out = std.sys.Stdio.Capture.stderr_text()?
+        assert err_out.contains(":9999")
+        assert err_out.contains("pid:<PID>")
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState { os: .Linux }
+        st.procs.push(mk_proc(2800, 1, "sshd", "sshd"))
+        st.procs.push(mk_proc(2801, 1, "sshd-session", "sshd-session"))
+        st.procs.push(mk_proc(2802, 1, "sshd-auth", "sshd-auth"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["sshd", "pid:2800", "--json"]) == 0u8
+        assert FakePlatformControl.sent_signals() == [RecordedSignal { pid: 2800, sig: sig_int(), at_ms: 0u64 }]
+        let rep = decode_kill_stdout()?
+        assert rep.status == .Ok
+        assert rep.results.len() == 1u64
+        assert rep.skipped.len() == 2u64
+        for pid in [2801i32, 2802] {
+            assert rep.skipped.any({ sk => sk.pid == pid && sk.reason == .ProtectedDaemon })
+        }
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState { os: .MacOs }
+        st.procs.push(mk_proc(2800, 1, "WindowServer", "WindowServer"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["pid:2800", "WindowServer", "--json"]) == 0u8
+        assert FakePlatformControl.sent_signals() == [RecordedSignal { pid: 2800, sig: sig_int(), at_ms: 0u64 }]
+        let rep = decode_kill_stdout()?
+        assert rep.status == .Ok
+        assert rep.results.len() == 1u64
+        assert rep.skipped.len() == 0u64
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState { self_pid: 9000 }
+        st.procs.push(mk_proc(9000, 8999, "garrote", "garrote"))
+        st.procs.push(mk_proc(8999, 1, "zsh", "zsh"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["zsh", "pid:8999", "--json"]) == 3u8
+        let rep = decode_kill_stdout()?
+        assert rep.results.len() == 1u64
+        assert rep.results[0u64].outcome == .BlockedGuardrail
+        assert rep.skipped.len() == 0u64
+    }
+}
+
+test "guardrails: --tree skips protected daemon subtrees on Linux and macOS during expansion and rescan" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState { os: .Linux }
+        st.procs.push(mk_proc(3000, 1, "supervisor", "supervisor"))
+        st.procs.push(mk_proc(3001, 3000, "sshd", "/usr/sbin/sshd"))
+        st.procs.push(mk_proc(3002, 3001, "bash", "-bash"))
+        st.procs.push(mk_proc(3003, 3000, "dbus-daemon", "dbus-daemon"))
+        st.procs.push(mk_proc(3004, 3000, "systemd-journal", "/usr/lib/systemd/systemd-journald"))
+        st.procs.push(mk_proc(3006, 3000, "systemd-journald", "/usr/lib/systemd/systemd-journald"))
+        st.procs.push(mk_proc(3005, 3000, "WindowServer", "python worker.py"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "-9", "pid:3000", "--json"]) == 0u8
+        let alive = FakePlatformControl.alive_pids()
+        assert !alive.contains(3000)
+        assert !alive.contains(3005)
+        assert alive.contains(3001)
+        assert alive.contains(3002)
+        let rep = decode_kill_stdout()?
+        assert rep.results.len() == 2u64
+        assert rep.skipped.len() == 4u64
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState { os: .MacOs }
+        st.procs.push(mk_proc(2100, 1, "supervisor", "supervisor"))
+        ignore_int_term(mut st, 2100)
+        st.events.push(ScheduledEvent { at_ms: 500u64, event: .Spawn(mk_proc(2101, 2100, "WindowServer", "WindowServer")) })
+        st.events.push(ScheduledEvent { at_ms: 500u64, event: .Spawn(mk_proc(2102, 2101, "session", "session")) })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "--timeout", "1000ms", "pid:2100", "--json"]) == 0u8
+        let alive = FakePlatformControl.alive_pids()
+        assert !alive.contains(2100)
+        assert alive.contains(2101)
+        assert alive.contains(2102)
+        let rep = decode_kill_stdout()?
+        assert rep.skipped.len() == 1u64
+        assert rep.skipped[0u64].pid == 2101
+        assert rep.skipped[0u64].reason == .ProtectedDaemon
+    }
+}
+
+test "guardrails: zombie, EPERM partial continuation, and hidden port exit 3" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState {}
+        let z = mk_proc(700, 50, "defunct", "")
+        z.state = .Zombie
+        st.procs.push(z)
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["pid:700", "--json"]) == 3u8
+        let rep = decode_kill_stdout()?
+        assert rep.results[0u64].outcome == .Zombie
+        if rep.results[0u64].error is .Some(msg) {
+            assert msg.contains("ppid=50")
+        } else {
+            assert false
+        }
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState {}
+        let root_p = mk_proc(710, 1, "postgres", "postgres")
+        root_p.uid = 70u32
+        st.procs.push(root_p)
+        st.procs.push(mk_proc(711, 1, "node", "node app.js"))
+        st.rules.push(.DenyPermission { pid: 710 })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["710", "711", "--json"]) == 3u8
+        let wire = decode_kill_wire_stdout()?
+        assert wire.status == "partial_error"
+        assert wire.results.any({ r =>
+            r.pid == 710 && r.outcome == "permission_denied" && (r.error ?? "").contains("70")
+        })
+        assert wire.results.any({ r => r.pid == 711 && r.outcome == "killed" })
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState {}
+        st.ports.push(PortBinding { pid: 0, owner_uid: 1000u32, local_port: 80u16 })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli([":80", "--json"]) == 3u8
+        let rep = decode_kill_stdout()?
+        assert rep.status == .PartialError
+        assert rep.hidden_ports.len() == 1u64
+        assert rep.hidden_ports[0u64].port == 80u16
+        assert rep.hidden_ports[0u64].owner_uid == 1000u32
+    }
+}
+
+test "confirmation: non-TTY and --json return 4 with zero signals, while port multi-match skips confirmation" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(false)
+        let st = FakeState {}
+        st.procs.push(mk_proc(801, 1, "api", "api server"))
+        st.ports.push(PortBinding { pid: 801, owner_uid: 501u32, local_port: 3000u16 })
+        st.procs.push(mk_proc(802, 1, "node", "node a.js"))
+        st.procs.push(mk_proc(803, 1, "node", "node b.js"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli([":3000", "node", ":9999"]) == 4u8
+        assert FakePlatformControl.sent_signals().len() == 0u64
+        let err_out = std.sys.Stdio.Capture.stderr_text()?
+        assert err_out.contains(":9999")
+        assert err_out.contains("801")
+        assert err_out.contains("802")
+        assert err_out.contains("803")
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { tty_lines: [.Line("n")] }
+        st.procs.push(mk_proc(802, 1, "server", "server"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["-i", "--tree", "-s", "HUP", "802", ":9999"]) == 0u8
+        assert FakePlatformControl.sent_signals().is_empty()
+        let prompt = std.sys.Stdio.Capture.stdout_text()?
+        assert prompt.contains("SIGHUP")
+        assert prompt.contains("new descendants")
+        assert std.sys.Stdio.Capture.stderr_text()?.contains(":9999")
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState {}
+        st.procs.push(mk_proc(802, 1, "node", "node a.js"))
+        st.procs.push(mk_proc(804, 802, "worker", "node child.js"))
+        st.procs.push(mk_proc(803, 1, "node", "node b.js"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "node", "--json"]) == 4u8
+        assert FakePlatformControl.sent_signals().len() == 0u64
+        let wire = decode_kill_wire_stdout()?
+        assert wire.status == "needs_confirmation"
+        assert wire.results.len() == 3u64
+        assert wire.results[0u64].outcome == "needs_confirmation"
+        assert wire.results[0u64].final_signal == .None
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(false)
+        let st = FakeState {}
+        st.procs.push(mk_proc(802, 1, "node", "node a.js"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["-i", "802"]) == 4u8
+        assert FakePlatformControl.sent_signals().len() == 0u64
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(false)
+        let st = FakeState {}
+        st.procs.push(mk_proc(1101, 1, "uvicorn", "uvicorn app:app"))
+        st.procs.push(mk_proc(1102, 1, "uvicorn", "uvicorn app:app"))
+        st.ports.push(PortBinding { pid: 1101, owner_uid: 501u32, local_port: 3000u16 })
+        st.ports.push(PortBinding { pid: 1102, owner_uid: 501u32, local_port: 3000u16 })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli([":3000", "--json"]) == 0u8
+        assert FakePlatformControl.alive_pids().len() == 0u64
+        assert decode_kill_stdout()?.results.len() == 2u64
+    }
+}
+
+test "confirmation: TTY prompt handles cancel, empty Enter, EOF, all, multi-select, invalid/overlong retry, TTY failure, and Ctrl-C" {
+    for reply in ["n", ""] {
+        provide { Platform.Fake, std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            let st = FakeState { tty_lines: [.Line(reply.clone()), .Line("a")] }
+            st.procs.push(mk_proc(802, 1, "node", "node a.js"))
+            st.procs.push(mk_proc(803, 1, "node", "node b.js"))
+            FakePlatformControl.set_state(move st)
+
+            assert run_cli(["node"]) == 0u8
+            assert FakePlatformControl.sent_signals().is_empty()
+            assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+        }
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { tty_lines: [.Eof] }
+        st.procs.push(mk_proc(802, 1, "node", "node a.js"))
+        st.procs.push(mk_proc(803, 1, "node", "node b.js"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["node"]) == 0u8
+        assert FakePlatformControl.sent_signals().is_empty()
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { tty_lines: [.Failed] }
+        st.procs.push(mk_proc(802, 1, "node", "node a.js"))
+        st.procs.push(mk_proc(803, 1, "node", "node b.js"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["node"]) == 3u8
+        assert FakePlatformControl.sent_signals().is_empty()
+        assert !std.sys.Stdio.Capture.stderr_text()?.is_empty()
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { tty_lines: [.Line("a")] }
+        st.procs.push(mk_proc(802, 1, "node", "node a.js"))
+        st.procs.push(mk_proc(803, 1, "node", "node b.js"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["node"]) == 0u8
+        assert FakePlatformControl.alive_pids().is_empty()
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { tty_lines: [.TooLong, .Line("99"), .Line("1,3")] }
+        st.procs.push(mk_proc(802, 1, "node", "node a.js"))
+        st.procs.push(mk_proc(803, 1, "node", "node b.js"))
+        st.procs.push(mk_proc(804, 1, "node", "node c.js"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["node"]) == 0u8
+        assert FakePlatformControl.alive_pids() == [803]
+        let stderr = std.sys.Stdio.Capture.stderr_text()?
+        let stderr_lines = std.text.split(stderr.trim_end(), "\n")
+        assert stderr_lines.len() == 2u64
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { tty_lines: [.Interrupted] }
+        st.procs.push(mk_proc(2530, 1, "node", "node a.js"))
+        st.procs.push(mk_proc(2531, 1, "node", "node b.js"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["node"]) == 130u8
+        assert FakePlatformControl.sent_signals().len() == 0u64
+        assert std.sys.Stdio.Capture.stdout_text()?.ends_with("\n")
+    }
+}
+
+test "confirmation: --tree orders numbered picks through unselected parents in the refreshed snapshot" {
+    let cases: Vec<(bool, Vec<i32>)> = [(false, [901, 903]), (true, [903, 901])]
+    for (detached, expected) in cases {
+        provide { Platform.Fake, std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            let st = FakeState { tty_lines: [.Line("3,1")], tty_on_read_advance_ms: 500u64 }
+            st.procs.push(mk_proc(901, 1, "supervisor", "supervisor"))
+            st.procs.push(mk_proc(902, 901, "worker", "worker"))
+            st.procs.push(mk_proc(903, 902, "leaf", "leaf"))
+            if detached {
+                st.events.push(ScheduledEvent { at_ms: 200u64, event: .Reparent { pid: 902, ppid: 1 } })
+            }
+            FakePlatformControl.set_state(move st)
+
+            assert run_cli(["--tree", "-i", "-9", "pid:901"]) == 0u8
+            assert FakePlatformControl.alive_pids() == [902]
+            assert [s.pid for s in FakePlatformControl.sent_signals()] == expected
+        }
+    }
+}
+
+test "confirmation: refreshed trees respect the new parent of a reused PID" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { tty_lines: [.Line("a")], tty_on_read_advance_ms: 500u64 }
+        st.procs.push(mk_proc(901, 1, "master", "master"))
+        st.procs.push(mk_proc(902, 1, "old", "old"))
+        st.procs.push(mk_proc(903, 901, "worker", "worker"))
+        let child = mk_proc(902, 903, "new", "new")
+        child.start_token = 999999u64
+        st.events.push(ScheduledEvent { at_ms: 100u64, event: .Exit(902) })
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .Spawn(child) })
+        st.token_overrides.push((903, .Unavailable))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "-i", "-9", "901", "902"]) == 3u8
+        assert [s.pid for s in FakePlatformControl.sent_signals()] == [901]
+        assert FakePlatformControl.alive_pids() == [903, 902]
+    }
+}
+
+test "confirmation: a protected daemon separates SIGINT policy and deadlines of explicit roots" {
+    for answer in ["", "a", "1,2,3"] {
+        provide { Platform.Fake, std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            let st = FakeState { os: .Linux, tty_lines: [.Line(answer.clone())] }
+            st.procs.push(mk_proc(901, 1, "master", "master"))
+            st.procs.push(mk_proc(902, 901, "sshd", "sshd"))
+            let leaf = mk_proc(903, 902, "worker", "worker")
+            leaf.sig_ign_mask = 2u64
+            st.procs.push(leaf)
+            st.procs.push(mk_proc(904, 902, "helper", "helper"))
+            ignore_int_term(mut st, 901)
+            ignore_int_term(mut st, 903)
+            FakePlatformControl.set_state(move st)
+
+            let args: Vec<str> = ["--tree", "--timeout", "400ms", "901", "903", "904"]
+            if !answer.is_empty() {
+                args.push("-i")
+            }
+            assert run_cli(args) == 0u8
+            let sent = FakePlatformControl.sent_signals()
+            assert [s.pid for s in sent if s.sig == sig_int()] == [901, 904]
+            assert [(s.pid, s.at_ms) for s in sent if s.sig == sig_term()] == [(903, 0u64), (901, 150u64)]
+            assert [(s.pid, s.at_ms) for s in sent if s.sig == std.sys.SIGKILL] == [(903, 250u64), (901, 400u64)]
+            assert FakePlatformControl.alive_pids() == [902]
+        }
+    }
+}
+
+test "confirmation: skipping an explicitly named daemon restores the boundary even when temporarily hidden" {
+    for hidden in [false, true] {
+        provide { Platform.Fake, std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            let st = FakeState { os: .Linux, tty_lines: [.Line("1,3")], tty_on_read_advance_ms: 500u64 }
+            st.procs.push(mk_proc(901, 1, "master", "master"))
+            st.procs.push(mk_proc(902, 901, "sshd", "sshd"))
+            st.procs.push(mk_proc(903, 902, "worker", "worker"))
+            if hidden {
+                st.events.push(ScheduledEvent { at_ms: 200u64, event: .HideInSnapshot { pid: 902, hidden: true } })
+            }
+            FakePlatformControl.set_state(move st)
+
+            assert run_cli(["--tree", "-i", "901", "902"]) == 0u8
+            assert [s.pid for s in FakePlatformControl.sent_signals() if s.sig == sig_int()] == [901, 903]
+            assert FakePlatformControl.alive_pids() == [902]
+        }
+    }
+}
+
+test "confirmation: inaccessible parents and missing rows preserve selected tree order" {
+    for (hide_upper, lose_token) in [(false, false), (true, false), (false, true), (true, true)] {
+        provide { Platform.Fake, std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            let st = FakeState { os: .Linux, tty_lines: [.Line("1,2,4,6")] }
+            st.procs.push(mk_proc(901, 1, "root", "root"))
+            st.procs.push(mk_proc(902, 901, "branch", "branch"))
+            st.procs.push(mk_proc(903, 902, "worker", "worker"))
+            let daemon = mk_proc(904, 903, "sshd", "sshd")
+            let token = daemon.start_token
+            st.procs.push(daemon)
+            st.procs.push(mk_proc(905, 904, "helper", "helper"))
+            st.procs.push(mk_proc(906, 905, "leaf", "leaf"))
+            ignore_int_term(mut st, 901)
+            ignore_int_term(mut st, 902)
+            ignore_int_term(mut st, 906)
+            if lose_token {
+                ignore_int_term(mut st, 904)
+                st.events.push(ScheduledEvent { at_ms: 200u64, event: .TokenOverride { pid: 904, lookup: .Unavailable } })
+                st.events.push(ScheduledEvent { at_ms: 300u64, event: .TokenOverride { pid: 904, lookup: .Token(token) } })
+            } else {
+                st.rules.push(.DenyPermission { pid: 904 })
+            }
+            if hide_upper {
+                st.events.push(ScheduledEvent { at_ms: 200u64, event: .HideInSnapshot { pid: 903, hidden: true } })
+            }
+            st.events.push(ScheduledEvent { at_ms: 200u64, event: .HideInSnapshot { pid: 905, hidden: true } })
+            FakePlatformControl.set_state(move st)
+
+            assert run_cli(["--tree", "-i", "--timeout", "400ms", "901", "904"]) == 3u8
+            let sigs = FakePlatformControl.sent_signals()
+            assert [s.pid for s in sigs if s.sig == std.sys.SIGKILL] == [901, 902, 906]
+            assert FakePlatformControl.alive_pids() == [903, 904, 905]
+        }
+    }
+}
+
+test "confirmation: a reconnected branch keeps the parent deadline through a second gap" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { os: .Linux, tty_lines: [.Line("1,2,3")] }
+        st.procs.push(mk_proc(901, 1, "root", "root"))
+        st.procs.push(mk_proc(902, 901, "worker", "worker"))
+        st.procs.push(mk_proc(903, 902, "sshd", "sshd"))
+        let leaf = mk_proc(904, 903, "leaf", "leaf")
+        leaf.sig_ign_mask = 2u64
+        st.procs.push(leaf)
+        ignore_int_term(mut st, 901)
+        ignore_int_term(mut st, 904)
+        st.rules.push(.DenyPermission { pid: 903 })
+        let _ = st.hidden_in_snapshot.insert(902)
+        st.events.push(ScheduledEvent { at_ms: 100u64, event: .HideInSnapshot { pid: 902, hidden: false } })
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .HideInSnapshot { pid: 902, hidden: true } })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "-i", "--timeout", "400ms", "901", "903"]) == 3u8
+        let sent = FakePlatformControl.sent_signals()
+        assert [(s.pid, s.at_ms) for s in sent if s.sig == std.sys.SIGKILL] == [(901, 400u64), (904, 400u64)]
+        assert FakePlatformControl.alive_pids() == [902, 903]
+    }
+}
+
+test "confirmation: a newly visible branch inherits the latest deadline through a denied parent" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { tty_lines: [.Line("1,2,4")] }
+        st.procs.push(mk_proc(901, 1, "root", "root"))
+        st.procs.push(mk_proc(902, 901, "worker", "worker"))
+        st.procs.push(mk_proc(903, 902, "manager", "manager"))
+        st.procs.push(mk_proc(904, 903, "helper", "helper"))
+        let leaf = mk_proc(905, 904, "leaf", "leaf")
+        leaf.sig_ign_mask = 2u64
+        st.procs.push(leaf)
+        ignore_int_term(mut st, 901)
+        ignore_int_term(mut st, 905)
+        st.rules.push(.DenyPermission { pid: 903 })
+        let _ = st.hidden_in_snapshot.insert(904)
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .HideInSnapshot { pid: 904, hidden: false } })
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .HideInSnapshot { pid: 902, hidden: true } })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "-i", "--timeout", "400ms", "901", "903", "905"]) == 3u8
+        let sent = FakePlatformControl.sent_signals()
+        assert [(s.pid, s.at_ms) for s in sent if s.sig == std.sys.SIGKILL] == [(901, 400u64), (905, 400u64)]
+        assert FakePlatformControl.alive_pids() == [902, 903, 904]
+    }
+}
+
+test "confirmation: numbered --tree picks keep parent-first SIGKILL across a temporary gap" {
+    for (gap_ms, end_ms) in [(200u64, 600u64), (800u64, 1200u64), (200u64, 1200u64)] {
+        provide { Platform.Fake, std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            let st = FakeState { tty_lines: [.Line("3,1")], tty_on_read_advance_ms: 500u64 }
+            st.procs.push(mk_proc(900, 1, "shell", "shell"))
+            st.procs.push(mk_proc(901, 900, "supervisor", "supervisor"))
+            st.procs.push(mk_proc(902, 901, "worker", "worker"))
+            let leaf = mk_proc(903, 902, "leaf", "leaf")
+            leaf.sig_ign_mask = 2u64
+            st.procs.push(leaf)
+            ignore_int_term(mut st, 901)
+            ignore_int_term(mut st, 903)
+            st.events.push(ScheduledEvent { at_ms: gap_ms, event: .HideInSnapshot { pid: 902, hidden: true } })
+            st.events.push(ScheduledEvent { at_ms: end_ms, event: .HideInSnapshot { pid: 902, hidden: false } })
+            FakePlatformControl.set_state(move st)
+
+            assert run_cli(["--tree", "-i", "--timeout", "400ms", "901"]) == 0u8
+            let sent = FakePlatformControl.sent_signals()
+            assert [(s.pid, s.at_ms) for s in sent if s.sig == std.sys.SIGKILL] == [(901, 900u64), (903, 900u64)]
+            assert FakePlatformControl.alive_pids() == [900, 902]
+        }
+    }
+}
+
+test "confirmation: a protected descendant is reported once across prompt and refresh" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { os: .Linux, tty_lines: [.Line("a")] }
+        st.procs.push(mk_proc(901, 1, "supervisor", "supervisor"))
+        st.procs.push(mk_proc(902, 901, "sshd", "sshd"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["-i", "--tree", "901"]) == 0u8
+        assert FakePlatformControl.alive_pids() == [902]
+        let warnings = std.sys.Stdio.Capture.stderr_text()?
+        assert warnings.trim_end().contains("902")
+        assert !warnings.trim_end().contains("\n")
+    }
+}
+
+test "confirmation: numbered --tree picks share the selected root's SIGINT policy" {
+    let cases: Vec<(u64, u64, Vec<i32>, u64)> = [
+        (0u64, 2u64, [901], 150u64),
+        (2u64, 0u64, [], 0u64),
+        (0u64, 0u64, [901], 150u64),
+    ]
+    for (root_mask, leaf_mask, int_pids, term_ms) in cases {
+        provide { Platform.Fake, std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            let st = FakeState { tty_lines: [.Line("3,1")] }
+            let root = mk_proc(901, 1, "supervisor", "supervisor")
+            root.sig_ign_mask = root_mask
+            let leaf = mk_proc(903, 902, "leaf", "leaf")
+            leaf.sig_ign_mask = leaf_mask
+            st.procs.push(root)
+            st.procs.push(mk_proc(902, 901, "worker", "worker"))
+            st.procs.push(leaf)
+            ignore_int_term(mut st, 901)
+            ignore_int_term(mut st, 903)
+            FakePlatformControl.set_state(move st)
+
+            assert run_cli(["--tree", "-i", "--timeout", "400ms", "pid:901"]) == 0u8
+            let sigs = FakePlatformControl.sent_signals()
+            assert [(s.pid, s.at_ms) for s in sigs if s.sig == std.sys.SIGKILL] == [
+                (901, term_ms + 250u64), (903, term_ms + 250u64),
+            ]
+            assert [s.pid for s in sigs if s.sig == sig_int()] == int_pids
+            assert [(s.pid, s.at_ms) for s in sigs if s.sig == sig_term()] == [(901, term_ms), (903, term_ms)]
+            assert FakePlatformControl.alive_pids() == [902]
+        }
+    }
+}
+
+test "confirmation: --tree selection kills only picked rows, and --tree all refreshes snapshot after prompt wait" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { tty_lines: [.Line("1")] }
+        st.procs.push(mk_proc(901, 1, "supervisor", "supervisor"))
+        st.procs.push(mk_proc(902, 901, "worker", "worker"))
+        st.rules.push(.IgnoreSignal { pid: 901, sig: sig_int() })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "-i", "--timeout", "400ms", "pid:901"]) == 0u8
+        assert FakePlatformControl.alive_pids() == [902]
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { tty_lines: [.Line("2")] }
+        st.procs.push(mk_proc(905, 1, "supervisor", "supervisor"))
+        st.procs.push(mk_proc(906, 905, "worker", "worker"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "-i", "pid:905"]) == 0u8
+        assert FakePlatformControl.alive_pids() == [905]
+        assert FakePlatformControl.sent_signals() == [RecordedSignal { pid: 906, sig: sig_int(), at_ms: 0u64 }]
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { os: .Linux, tty_lines: [.Line("a")], tty_on_read_advance_ms: 500u64 }
+        st.procs.push(mk_proc(910, 1, "supervisor", "supervisor"))
+        st.procs.push(mk_proc(911, 910, "helper", "helper"))
+        st.procs.push(mk_proc(913, 911, "subhelper", "subhelper"))
+        st.procs.push(mk_proc(914, 910, "ephemeral", "ephemeral"))
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .Spawn(mk_proc(912, 910, "late-child", "late-child")) })
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .Exit(914) })
+        st.events.push(ScheduledEvent {
+            at_ms: 200u64,
+            event: .Exec { pid: 911, name: "sshd", cmdline: "/usr/sbin/sshd" },
+        })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "-9", "-i", "pid:910"]) == 0u8
+        assert FakePlatformControl.alive_pids() == [911, 913]
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("pid 914 (ephemeral) exited before signal")
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { tty_lines: [.Line("a")], tty_on_read_advance_ms: 500u64 }
+        st.procs.push(mk_proc(950, 1, "supervisor", "supervisor"))
+        st.procs.push(mk_proc(951, 950, "worker", "worker"))
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .HideInSnapshot { pid: 951, hidden: true } })
+        st.events.push(ScheduledEvent { at_ms: 600u64, event: .HideInSnapshot { pid: 951, hidden: false } })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "-i", "--timeout", "400ms", "pid:950"]) == 0u8
+        let sigs = FakePlatformControl.sent_signals()
+        assert [s.pid for s in sigs if s.sig == sig_int()] == [950]
+        assert [s.pid for s in sigs if s.sig == sig_term()].contains(951)
+        assert FakePlatformControl.alive_pids().is_empty()
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { os: .Linux, tty_lines: [.Line("a")], tty_on_read_advance_ms: 500u64 }
+        st.procs.push(mk_proc(960, 1, "supervisor", "supervisor"))
+        st.procs.push(mk_proc(961, 960, "helper", "helper"))
+        st.procs.push(mk_proc(962, 961, "hidden-sub", "hidden-sub"))
+        st.procs.push(mk_proc(963, 962, "visible-leaf", "visible-leaf"))
+        st.events.push(ScheduledEvent {
+            at_ms: 200u64,
+            event: .Exec { pid: 961, name: "sshd", cmdline: "/usr/sbin/sshd" },
+        })
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .HideInSnapshot { pid: 962, hidden: true } })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "-9", "-i", "pid:960"]) == 0u8
+        assert FakePlatformControl.alive_pids() == [961, 962, 963]
+        assert [s.pid for s in FakePlatformControl.sent_signals()] == [960]
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { tty_lines: [.Line("a")], tty_on_read_advance_ms: 500u64 }
+        st.procs.push(mk_proc(965, 1, "root", "root"))
+        st.procs.push(mk_proc(966, 965, "mid", "mid"))
+        st.procs.push(mk_proc(967, 966, "leaf", "leaf"))
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .HideInSnapshot { pid: 966, hidden: true } })
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .TokenOverride { pid: 966, lookup: .Unavailable } })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "-9", "-i", "pid:965"]) == 3u8
+        assert FakePlatformControl.alive_pids() == [966, 967]
+        assert [s.pid for s in FakePlatformControl.sent_signals()] == [965]
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { tty_lines: [.Line("a")] }
+        let proc_a = mk_proc(975, 976, "bg-worker", "nohup worker")
+        proc_a.sig_ign_mask = 2u64
+        let proc_b = mk_proc(976, 1, "fg-worker", "fg worker")
+        st.procs.push(proc_a)
+        st.procs.push(proc_b)
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["-i", "--timeout", "4000ms", "pid:975", "pid:976"]) == 0u8
+        let sigs = FakePlatformControl.sent_signals()
+        assert [s for s in sigs if s.pid == 975] == [RecordedSignal { pid: 975, sig: sig_term(), at_ms: 0u64 }]
+        assert [s for s in sigs if s.pid == 976] == [RecordedSignal { pid: 976, sig: sig_int(), at_ms: 0u64 }]
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { tty_lines: [.Line("2,1,3")], tty_on_read_advance_ms: 500u64 }
+        st.procs.push(mk_proc(978, 1, "cyc-a", "cyc-a"))
+        st.procs.push(mk_proc(982, 978, "cyc-leaf", "cyc-leaf"))
+        st.procs.push(mk_proc(979, 982, "cyc-b", "cyc-b"))
+        ignore_int_term(mut st, 978)
+        ignore_int_term(mut st, 979)
+        ignore_int_term(mut st, 982)
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .Reparent { pid: 978, ppid: 979 } })
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .Reparent { pid: 979, ppid: 978 } })
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .Reparent { pid: 982, ppid: 979 } })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "-i", "--timeout", "400ms", "pid:978"]) == 0u8
+        assert FakePlatformControl.alive_pids().is_empty()
+        let sigs = FakePlatformControl.sent_signals()
+        if find_sig_index(sigs, 979, std.sys.SIGKILL) is .Some(i_parent)
+            && find_sig_index(sigs, 982, std.sys.SIGKILL) is .Some(i_leaf)
+        {
+            assert i_parent < i_leaf
+        } else {
+            assert false
+        }
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { tty_lines: [.Line("a")], tty_on_read_advance_ms: 500u64 }
+        st.procs.push(mk_proc(970, 1, "root", "root"))
+        st.procs.push(mk_proc(971, 970, "mid", "mid"))
+        st.procs.push(mk_proc(972, 971, "leaf", "leaf"))
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .HideInSnapshot { pid: 971, hidden: true } })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "-9", "-i", "pid:970"]) == 0u8
+        assert [s.pid for s in FakePlatformControl.sent_signals()] == [970, 971, 972]
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { os: .Linux, tty_lines: [.Line("a")], tty_on_read_advance_ms: 500u64 }
+        st.procs.push(mk_proc(980, 1, "app", "app"))
+        st.procs.push(mk_proc(981, 980, "child", "child"))
+        st.procs.push(mk_proc(983, 981, "grandchild", "grandchild"))
+        let reused_mid = mk_proc(981, 1, "unrelated", "unrelated")
+        reused_mid.start_token = 999999u64
+        st.events.push(ScheduledEvent {
+            at_ms: 200u64,
+            event: .Exec { pid: 980, name: "sshd", cmdline: "/usr/sbin/sshd" },
+        })
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .Exit(983) })
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .Exit(981) })
+        st.events.push(ScheduledEvent { at_ms: 250u64, event: .Spawn(reused_mid) })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "-i", "app"]) == 3u8
+        assert FakePlatformControl.sent_signals().is_empty()
+        assert FakePlatformControl.alive_pids() == [980, 981]
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { tty_lines: [.Line("a")], tty_on_read_advance_ms: 500u64 }
+        st.procs.push(mk_proc(920, 1, "old-root", "old-root"))
+        let reused_root = mk_proc(920, 1, "unrelated", "unrelated")
+        reused_root.start_token = 999999u64
+        st.events.push(ScheduledEvent { at_ms: 100u64, event: .Exit(920) })
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .Spawn(reused_root) })
+        st.events.push(ScheduledEvent { at_ms: 250u64, event: .Spawn(mk_proc(921, 920, "unrelated-kid", "unrelated-kid")) })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "-i", "pid:920"]) == 0u8
+        assert FakePlatformControl.sent_signals().is_empty()
+        assert FakePlatformControl.alive_pids() == [920, 921]
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { os: .Linux, tty_lines: [.Line("1,2")], tty_on_read_advance_ms: 500u64 }
+        st.procs.push(mk_proc(930, 1, "app", "app parent"))
+        st.procs.push(mk_proc(931, 930, "worker", "app child"))
+        st.events.push(ScheduledEvent {
+            at_ms: 200u64,
+            event: .Exec { pid: 930, name: "sshd", cmdline: "/usr/sbin/sshd" },
+        })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "-i", "app"]) == 0u8
+        assert FakePlatformControl.alive_pids() == [930]
+        assert FakePlatformControl.sent_signals() == [RecordedSignal { pid: 931, sig: sig_int(), at_ms: 500u64 }]
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { tty_lines: [.Line("a")], tty_on_read_advance_ms: 500u64 }
+        st.procs.push(mk_proc(940, 1, "app", "app"))
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .SetState { pid: 940, state: .Zombie } })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["-i", "pid:940"]) == 3u8
+        assert FakePlatformControl.sent_signals().is_empty()
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { tty_lines: [.Line("a")], tty_on_read_advance_ms: 500u64 }
+        st.procs.push(mk_proc(942, 1, "sup", "sup"))
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .Spawn(mk_proc(943, 942, "late-child", "late-child")) })
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .HideInSnapshot { pid: 942, hidden: true } })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "-i", "-9", "pid:942"]) == 0u8
+        assert FakePlatformControl.alive_pids().is_empty()
+        assert FakePlatformControl.sent_signals() == [
+            RecordedSignal { pid: 942, sig: std.sys.SIGKILL, at_ms: 500u64 },
+            RecordedSignal { pid: 943, sig: std.sys.SIGKILL, at_ms: 500u64 },
+        ]
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { os: .Linux, tty_lines: [.Line("a")], tty_on_read_advance_ms: 500u64 }
+        st.procs.push(mk_proc(944, 1, "sup", "sup"))
+        st.procs.push(mk_proc(945, 944, "mid", "mid"))
+        st.procs.push(mk_proc(946, 945, "direct-child", "direct-child"))
+        st.procs.push(mk_proc(947, 946, "leaf", "leaf"))
+        st.events.push(ScheduledEvent {
+            at_ms: 200u64,
+            event: .Exec { pid: 945, name: "sshd", cmdline: "/usr/sbin/sshd" },
+        })
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .Exit(946) })
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .HideInSnapshot { pid: 947, hidden: true } })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "-i", "-9", "pid:944", "pid:946"]) == 0u8
+        assert FakePlatformControl.alive_pids() == [945]
+        assert find_sig_index(FakePlatformControl.sent_signals(), 947, std.sys.SIGKILL).is_some()
+    }
+}
+
+test "dry-run: skips confirmation on multi-match, expands --tree with ports, and exits 3 on blocked or hidden targets" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(false)
+        let st = FakeState { os: .MacOs }
+        st.procs.push(mk_proc(2200, 1, "app", "app a"))
+        st.procs.push(mk_proc(2201, 2200, "sshd", "worker-a"))
+        st.procs.push(mk_proc(2202, 2201, "subworker", "subworker"))
+        st.procs.push(mk_proc(2203, 2200, "WindowServer", "WindowServer"))
+        st.procs.push(mk_proc(2204, 2203, "protected-kid", "protected-kid"))
+        st.procs.push(mk_proc(2205, 1, "app", "app b"))
+        st.ports.push(PortBinding { pid: 2202, owner_uid: 501u32, local_port: 8080u16 })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--dry-run", "--tree", "--json", "app"]) == 0u8
+        assert FakePlatformControl.sent_signals().len() == 0u64
+        let rep = decode_kill_stdout()?
+        assert rep.status == .DryRun
+        assert rep.dry_run
+        assert rep.results.len() == 4u64
+        assert std.slice.any(rep.results.view_of(), { r => r.pid == 2202 && r.ports == ["tcp:8080"] && r.outcome == .WouldKill })
+        assert rep.results[0u64].final_signal == .None
+        assert rep.results[0u64].stages.len() == 0u64
+        assert rep.skipped.len() == 1u64
+        assert rep.skipped[0u64].pid == 2203
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState { self_pid: 9000 }
+        st.procs.push(mk_proc(9000, 1, "garrote", "garrote"))
+        st.procs.push(mk_proc(2210, 1, "web", "web"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--dry-run", "--json", "pid:9000", "pid:2210"]) == 3u8
+        assert FakePlatformControl.sent_signals().is_empty()
+        let rep = decode_kill_stdout()?
+        assert rep.status == .PartialError
+        assert rep.dry_run
+        assert rep.results.any({ r => r.pid == 9000 && r.outcome == .BlockedGuardrail })
+        assert rep.results.any({ r => r.pid == 2210 && r.outcome == .WouldKill })
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState {}
+        st.procs.push(mk_proc(2210, 1, "web", "web"))
+        st.ports.push(PortBinding { pid: 0, owner_uid: 0u32, local_port: 80u16 })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--dry-run", "--json", "pid:2210", ":80"]) == 3u8
+        let rep = decode_kill_stdout()?
+        assert rep.status == .PartialError
+        assert rep.dry_run
+        assert rep.results[0u64].outcome == .WouldKill
+        assert rep.hidden_ports.len() == 1u64
+    }
+}
+
+test "snapshot failure exits 3 with partial_error and 0 signals across list, kill, and confirmation refresh" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        FakePlatformControl.set_state(FakeState { fail_snapshot_at_ms: .Some(0u64) })
+        assert run_cli(["list", "--json"]) == 3u8
+        let rep = decode_list_stdout()?
+        assert rep.status == .PartialError
+        assert rep.processes.is_empty()
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        FakePlatformControl.set_state(FakeState { fail_snapshot_at_ms: .Some(0u64) })
+        assert run_cli(["pid:100", "--dry-run", "--json"]) == 3u8
+        assert FakePlatformControl.sent_signals().is_empty()
+        let rep = decode_kill_stdout()?
+        assert rep.status == .PartialError
+        assert rep.dry_run
+        assert rep.results.is_empty()
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState {
+            tty_lines: [.Line("a")],
+            tty_on_read_advance_ms: 500u64,
+            fail_snapshot_at_ms: .Some(500u64),
+        }
+        st.procs.push(mk_proc(990, 1, "app", "app"))
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["-i", "pid:990"]) == 3u8
+        assert FakePlatformControl.sent_signals().is_empty()
+        assert FakePlatformControl.alive_pids() == [990]
+    }
+}

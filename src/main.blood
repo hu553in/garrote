@@ -1,300 +1,156 @@
-namespace garrote;
+namespace garrote
 
 priv fn has_error_result(results: Vec<KillResultJson>) -> bool {
-    for r in results {
-        if r.outcome == "permission_denied"
-            || r.outcome == "blocked_guardrail"
-            || r.outcome == "zombie"
-            || r.outcome == "survived_sigkill"
-        {
-            return true
-        }
+    results.any { r => r.outcome.is_error() }
+}
+
+priv fn merge_skipped(mut dst: Vec<SkippedJson>, src: Vec<SkippedJson>) {
+    for sk in src {
+        push_skipped_dedup(mut dst, sk.pid, sk.name, sk.reason)
     }
-    false
+}
+
+priv fn finalize_exit(status: ReportStatus, stdout_ok: bool) -> u8 {
+    let code = status.exit_code()
+    if !stdout_ok && code != EXIT_INTERRUPTED {
+        EXIT_PARTIAL_ERROR
+    } else {
+        code
+    }
 }
 
 priv fn run_list_cmd(opts: ListOpts) -> u8 needs { Platform, std.sys.Stdio } {
     let res = resolve_list(opts)
     if Platform.is_interrupted() {
-        if opts.json {
-            let report = build_list_report(res, "interrupted")
-            write_stdout_line(std.json.encode(report))
-        } else {
-            write_stderr_line("garrote: interrupted")
-        }
-        return 130u8
+        emit_list_interrupted(move res, opts)
+        return EXIT_INTERRUPTED
     }
-    let has_targets = opts.targets.len() > 0u64
-
-    let (status, exit_code): (str, u8) = if has_targets {
-        if res.hidden_ports.len() > 0u64 {
-            ("partial_error", 3u8)
-        } else if res.processes.len() == 0u64 {
-            ("not_found", 1u8)
+    if res.snapshot_failed {
+        emit_list_snapshot_error(move res, opts)
+        return EXIT_PARTIAL_ERROR
+    }
+    let status: ReportStatus = if !opts.targets.is_empty() {
+        if !res.hidden_ports.is_empty() {
+            .PartialError
+        } else if res.processes.is_empty() {
+            .NotFound
         } else {
-            ("ok", 0u8)
+            .Ok
         }
     } else {
-        ("ok", 0u8)
+        .Ok
     }
 
-    if opts.json {
-        let report = build_list_report(res, status)
-        write_stdout_line(std.json.encode(report))
-    } else {
-        emit_list_human(res, opts, status)
-    }
-    exit_code
+    let ok = emit_list_report(move res, opts, status)
+    finalize_exit(status, ok)
 }
 
 priv fn run_kill_cmd(opts: KillOpts) -> u8 needs { Platform, std.sys.Stdio } {
-    let (plan, snap) = resolve_kill_plan(opts)
+    let plan = resolve_kill_plan(opts)
     if Platform.is_interrupted() {
-        let int_results: Vec<KillResultJson> = []
-        for b in plan.blocked_results {
-            int_results.push(b.clone())
-        }
-        for c in plan.candidates {
-            int_results.push(make_no_signal_result(c.proc, c.ports, "interrupted", .None))
-        }
-        let report = KillReportJson {
-            version: 1u32,
-            command: "kill",
-            status: "interrupted",
-            dry_run: opts.dry_run,
-            results: int_results,
-            skipped: plan.skipped,
-            unmatched: plan.unmatched,
-            hidden_ports: plan.hidden_ports,
-            inaccessible_count: plan.inaccessible_count,
-        }
-        if opts.json {
-            write_stdout_line(std.json.encode(report))
-        } else {
-            write_stderr_line("garrote: interrupted")
-        }
-        return 130u8
+        emit_kill_interrupted(move plan, opts)
+        return EXIT_INTERRUPTED
+    }
+    if plan.snapshot_failed {
+        emit_kill_snapshot_error(move plan, opts)
+        return EXIT_PARTIAL_ERROR
     }
 
-    let has_candidates = plan.candidates.len() > 0u64
-    let has_blocked = plan.blocked_results.len() > 0u64
-    let has_hidden = plan.hidden_ports.len() > 0u64
-    let all_filtered = plan.matched_any_before_filter && !has_candidates && !has_blocked
+    let has_targets = !plan.targets.is_empty()
+    let has_pre = !plan.pre_results.is_empty()
+    let has_hidden = !plan.hidden_ports.is_empty()
+    let has_skipped = !plan.skipped.is_empty()
 
-    if !has_candidates && !has_blocked && !has_hidden && !all_filtered {
-        let report = KillReportJson {
-            version: 1u32,
-            command: "kill",
-            status: "not_found",
-            dry_run: opts.dry_run,
-            results: [],
-            skipped: plan.skipped,
-            unmatched: plan.unmatched,
-            hidden_ports: [],
-            inaccessible_count: plan.inaccessible_count,
-        }
-        if opts.json {
-            write_stdout_line(std.json.encode(report))
-        } else {
-            emit_kill_human(report, opts)
-        }
-        return 1u8
+    if !has_targets && !has_pre && !has_hidden && !has_skipped {
+        let ok = emit_kill_report(plan.into_report(.NotFound, opts.dry_run, []), opts)
+        return finalize_exit(.NotFound, ok)
     }
 
-    if !has_candidates {
-        let report = KillReportJson {
-            version: 1u32,
-            command: "kill",
-            status: "partial_error",
-            dry_run: opts.dry_run,
-            results: plan.blocked_results,
-            skipped: plan.skipped,
-            unmatched: plan.unmatched,
-            hidden_ports: plan.hidden_ports,
-            inaccessible_count: plan.inaccessible_count,
-        }
-        if opts.json {
-            write_stdout_line(std.json.encode(report))
-        } else {
-            emit_kill_human(report, opts)
-        }
-        return 3u8
+    if !has_targets {
+        let ok = emit_kill_report(plan.into_report(.PartialError, opts.dry_run, []), opts)
+        return finalize_exit(.PartialError, ok)
     }
 
+    let plan_failed = has_hidden || has_error_result(plan.pre_results)
     if opts.dry_run {
-        let results: Vec<KillResultJson> = []
-        let dry_skipped = plan.skipped.clone()
-        for b in plan.blocked_results {
-            results.push(b.clone())
-        }
-        if opts.tree {
-            let self_pid = Platform.self_pid()
-            let ancestors = build_ancestor_set(snap.procs, self_pid)
-            let tree_plan = build_initial_tree_plan(plan.candidates, snap, self_pid, ancestors, std.os.target())
-            for sk in tree_plan.skipped {
-                push_skipped_dedup(mut dry_skipped, sk.pid, sk.name, sk.reason)
-            }
-            for node in tree_plan.nodes {
-                results.push(make_no_signal_result(node.proc, node.ports, "would_kill", .None))
-            }
+        let extra = [make_no_signal_result(t.proc, t.ports, .WouldKill, .None) for t in plan.targets]
+        let status: ReportStatus = if plan_failed {
+            .PartialError
         } else {
-            for c in plan.candidates {
-                results.push(make_no_signal_result(c.proc, c.ports, "would_kill", .None))
-            }
+            .DryRun
         }
-        let has_err = has_hidden || has_error_result(results)
-        if Platform.is_interrupted() {
-            let report = KillReportJson {
-                version: 1u32,
-                command: "kill",
-                status: "interrupted",
-                dry_run: true,
-                results: [],
-                skipped: dry_skipped,
-                unmatched: plan.unmatched,
-                hidden_ports: plan.hidden_ports,
-                inaccessible_count: plan.inaccessible_count,
-            }
-            if opts.json {
-                write_stdout_line(std.json.encode(report))
-            } else {
-                write_stderr_line("garrote: interrupted")
-            }
-            return 130u8
-        }
-        let status = if has_err { "partial_error" } else { "dry_run" }
-        let code: u8 = if has_err { 3u8 } else { 0u8 }
-        let report = KillReportJson {
-            version: 1u32,
-            command: "kill",
-            status: status,
-            dry_run: true,
-            results: results,
-            skipped: dry_skipped,
-            unmatched: plan.unmatched,
-            hidden_ports: plan.hidden_ports,
-            inaccessible_count: plan.inaccessible_count,
-        }
-        if opts.json {
-            write_stdout_line(std.json.encode(report))
-        } else {
-            emit_kill_human(report, opts)
-        }
-        return code
+        let ok = emit_kill_report(plan.into_report(status, true, move extra), opts)
+        return finalize_exit(status, ok)
     }
 
-    let chosen: Vec<Candidate> = plan.candidates.clone()
-    if plan.needs_confirmation && !Platform.is_interrupted() {
+    let tree: TreeMode = if opts.tree { .Expand } else { .Off }
+    let prompt_skip_count = 0u64
+    if plan.needs_confirmation {
         let is_tty = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
         if opts.json || !is_tty {
-            let results: Vec<KillResultJson> = []
-            for b in plan.blocked_results {
-                results.push(b.clone())
-            }
-            for c in plan.candidates {
-                results.push(make_no_signal_result(c.proc, c.ports, "needs_confirmation", .None))
-            }
-            let report = KillReportJson {
-                version: 1u32,
-                command: "kill",
-                status: "needs_confirmation",
-                dry_run: false,
-                results: results,
-                skipped: plan.skipped,
-                unmatched: plan.unmatched,
-                hidden_ports: plan.hidden_ports,
-                inaccessible_count: plan.inaccessible_count,
-            }
-            if opts.json {
-                write_stdout_line(std.json.encode(report))
-            } else {
-                write_stderr_line("garrote: confirmation required (pass --yes in non-interactive mode):")
-                write_stderr_line(format_candidate_table(plan.candidates, opts.full))
-            }
-            return 4u8
+            let ok = emit_kill_confirmation_required(move plan, opts)
+            return finalize_exit(.NeedsConfirmation, ok)
         }
-        match prompt_confirmation(plan.candidates, opts.full) {
-            .All => (),
-            .Selected(indices) => {
-                let picked: Vec<Candidate> = Vec.with_capacity(indices.len())
-                for idx in indices {
-                    let c = plan.candidates[idx]
-                    picked.push(Candidate {
-                        proc: c.proc.clone(),
-                        ports: c.ports.clone(),
-                        explicit_pid: c.explicit_pid,
-                    })
-                }
-                chosen = picked
-            },
-            .Cancelled => {
-                return 0u8
-            },
-            .Interrupted => {
-                return 130u8
-            },
+        let selection: Option<Vec<u64>> = match prompt_confirmation(plan, opts) {
+            .All => .None,
+            .Selected(indices) => .Some(indices),
+            .Cancelled => return EXIT_OK,
+            .Interrupted => return EXIT_INTERRUPTED,
+            .Failed => return EXIT_PARTIAL_ERROR,
         }
+        prompt_skip_count = plan.skipped.len()
+        plan.unmatched = []
+        plan.hidden_ports = []
+        plan.pre_results = []
+        tree = refresh_confirmed_targets(mut plan, selection, opts.tree)
+        if Platform.is_interrupted() {
+            emit_kill_interrupted(move plan, opts)
+            return EXIT_INTERRUPTED
+        }
+        if plan.snapshot_failed {
+            emit_kill_snapshot_error(move plan, opts)
+            return EXIT_PARTIAL_ERROR
+        }
+        plan_failed = plan_failed || has_error_result(plan.pre_results)
+            || (plan.targets.is_empty() && plan.pre_results.is_empty())
     }
 
-    let exec = execute_kill(chosen, snap, opts)
-    let all_skipped = plan.skipped.clone()
-    for sk in exec.skipped {
-        push_skipped_dedup(mut all_skipped, sk.pid, sk.name, sk.reason)
+    let targets = std.mem.take(mut plan.targets)
+    let exec = execute_kill(move targets, opts.policy, tree)
+    merge_skipped(mut plan.skipped, exec.skipped)
+    if prompt_skip_count > 0u64 {
+        plan.skipped = [plan.skipped[i].clone() for i in prompt_skip_count..plan.skipped.len()]
     }
-    let results: Vec<KillResultJson> = []
-    for b in plan.blocked_results {
-        results.push(b.clone())
-    }
-    for r in exec.results {
-        results.push(r.clone())
-    }
+    let has_err = plan_failed || has_error_result(exec.results)
 
-    let (status, exit_code): (str, u8) = if exec.interrupted {
-        ("interrupted", 130u8)
-    } else if has_hidden || has_error_result(results) {
-        ("partial_error", 3u8)
+    let status: ReportStatus = if exec.interrupted {
+        .Interrupted
+    } else if has_err {
+        .PartialError
     } else {
-        ("ok", 0u8)
+        .Ok
     }
 
-    let report = KillReportJson {
-        version: 1u32,
-        command: "kill",
-        status: status,
-        dry_run: false,
-        results: results,
-        skipped: all_skipped,
-        unmatched: plan.unmatched,
-        hidden_ports: plan.hidden_ports,
-        inaccessible_count: plan.inaccessible_count,
-    }
-    if opts.json {
-        write_stdout_line(std.json.encode(report))
-    } else {
-        emit_kill_human(report, opts)
-    }
-    exit_code
+    let ok = emit_kill_report(plan.into_report(status, false, move exec.results), opts)
+    finalize_exit(status, ok)
 }
 
-pub fn run_cli(args: Vec<str>) -> u8 needs { Platform, std.sys.Stdio } {
+priv fn run_cli(args: Vec<str>) -> u8 needs { Platform, std.sys.Stdio } {
     let cmd_res: Result<Command, CliError> = try parse_args(args)
     match cmd_res {
         .Err(err) => {
-            emit_cli_error(err)
-            2u8
+            if emit_cli_error(err) {
+                EXIT_INVALID_ARGS
+            } else {
+                EXIT_PARTIAL_ERROR
+            }
         },
         .Ok(cmd) => match cmd {
-            .Help => {
-                print_help()
-                0u8
-            },
-            .Version => {
-                print_version()
-                0u8
-            },
+            .Help => finalize_exit(.Ok, print_help()),
+            .Version => finalize_exit(.Ok, print_version()),
             .EmptyArgs => {
                 print_empty_args_usage()
-                2u8
+                EXIT_INVALID_ARGS
             },
             .List(opts) => run_list_cmd(opts),
             .Kill(opts) => run_kill_cmd(opts),
@@ -303,9 +159,8 @@ pub fn run_cli(args: Vec<str>) -> u8 needs { Platform, std.sys.Stdio } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, PosixSignalFfi, MacosProcFfi, Platform.Live } {
-        install_sigint_handler()
-        let args = std.os.args()
-        run_cli(args)
+    provide { std.sys.Host, MacosProcFfi, Platform.Live } {
+        std.sys.Process.ignore_sigpipe()
+        run_cli(std.os.args())
     }
 }

@@ -1,24 +1,17 @@
-namespace garrote;
+namespace garrote
 
 @derive(std.Eq, std.Show)
 pub enum TtyLine {
     Line(str),
     Eof,
     Interrupted,
-}
-
-extern service PosixSignalFfi {
-    fn garrote_install_sigint() = "garrote_install_sigint";
-    fn garrote_was_interrupted() -> i32 = "garrote_was_interrupted";
-    fn garrote_sleep_ms(ms: u64) -> i32 = "garrote_sleep_ms";
-    fn garrote_monotonic_ms() -> u64 = "garrote_monotonic_ms";
-    fn garrote_read_tty_line(mut buf: [u8], mut out_len: i32) -> i32 = "garrote_read_tty_line";
-    fn kill(pid: i32, sig: i32) -> i32 fails { std.os.Errno } = "kill";
+    TooLong,
+    Failed,
 }
 
 pub service Platform {
-    fn snapshot(scan_all_ports: bool, all_states: bool) -> Snapshot;
-    fn ports_for_pids(pids: [i32], all_states: bool) -> Vec<PortBinding>;
+    fn snapshot(scan_all_ports: bool) -> Snapshot;
+    fn ports_for_pids(pids: [i32]) -> Vec<PortBinding>;
     fn get_start_token(pid: i32) -> StartTokenLookup;
     fn send_signal(pid: i32, sig: i32) -> SignalOutcome;
     fn sleep_ms(ms: u64) -> bool;
@@ -26,43 +19,235 @@ pub service Platform {
     fn read_tty_line() -> TtyLine;
     fn now_ms() -> u64;
     fn self_pid() -> i32;
+    fn target_os() -> std.os.Os;
 }
 
-pub fn posix_send_signal(pid: i32, sig: i32) -> SignalOutcome needs { PosixSignalFfi } {
+pub fn posix_send_signal(pid: i32, sig: i32) -> SignalOutcome needs { std.sys.Process } {
+    if pid <= 0 {
+        return .Failed(std.os.EINVAL)
+    }
     try {
-        let _ = PosixSignalFfi.kill(pid, sig)?
-        SignalOutcome.Sent
+        std.sys.Process.kill(pid.to_u64(), sig)?
+        .Sent
     } catch {
         std.os.Errno { code } => {
             if code == std.os.ESRCH {
-                SignalOutcome.AlreadyExited
+                .AlreadyExited
             } else if code == std.os.EPERM {
-                SignalOutcome.PermissionDenied
+                .PermissionDenied
             } else {
-                SignalOutcome.Failed(code)
+                .Failed(code)
             }
         },
     }
 }
 
-pub fn install_sigint_handler() needs { PosixSignalFfi } {
-    PosixSignalFfi.garrote_install_sigint()
+priv fn open_read_nonblock(path: str) -> Option<std.os.Fd> needs { std.sys.Fs } {
+    (try std.sys.Fs.open(path, .ReadNonBlock)).ok()
 }
 
-pub layer Platform.Live: Platform needs { std.sys.Fs, PosixSignalFfi, MacosProcFfi } {
+priv fn open_private_tty_nonblock() -> Option<std.os.Fd> needs { std.sys.Fs, MacosProcFfi } {
+    match std.os.target() {
+        .Linux => {
+            if open_read_nonblock("/proc/self/fd/0") is .Some(fd) {
+                return .Some(fd)
+            }
+            open_read_nonblock("/dev/tty")
+        },
+        .MacOs => {
+            if macos_stdin_tty_path() is .Some(path) {
+                return open_read_nonblock(path)
+            }
+            .None
+        },
+        _ => open_read_nonblock("/dev/tty"),
+    }
+}
 
-    fn snapshot(scan_all_ports: bool, all_states: bool) -> Snapshot {
-        match std.os.target() {
-            .MacOs => macos_snapshot(scan_all_ports, all_states),
-            .Linux => linux_snapshot(scan_all_ports, all_states),
-            _ => Snapshot { procs: [], ports: [], inaccessible_count: 0u32 },
+priv fn open_signal_watcher() -> Option<std.sys.SignalWatcher> needs { std.sys.Signals } {
+    (try std.sys.Signals.open([.Int])).ok()
+}
+
+priv fn close_signal_watcher(
+    move watcher: Option<std.sys.SignalWatcher>,
+) needs { std.sys.Signals, std.sys.Stdio } {
+    if move watcher is .Some(w) {
+        try {
+            std.sys.Signals.close(move w)?
+        } catch {
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("garrote: signal watcher close failed ($path)")
+            },
+        }
+    }
+}
+
+priv fn poll_and_drain_sigint(
+    watcher: view Option<std.sys.SignalWatcher>,
+    interrupted: std.sync.Atomic<bool>,
+) -> bool needs { std.sys.Signals } {
+    if interrupted.load(.Acquire) {
+        return true
+    }
+    if watcher is .Some(w) {
+        let got = try {
+            std.sys.Signals.try_recv(w)?
+        } catch {
+            std.sys.IoError { .. } => .None,
+        }
+        if got.is_some() {
+            interrupted.store(true, .Release)
+            return true
+        }
+    }
+    false
+}
+
+priv fn register_poll_readable(
+    mut poller: std.sys.Poller,
+    fd: std.os.BorrowedFd,
+    token: std.sys.Token,
+) -> bool needs { std.sys.Poll } {
+    try {
+        std.sys.Poll.register_fd(mut poller, fd, token, std.sys.Interest.of(.Readable))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn read_tty_line_nonblock(
+    watcher: view Option<std.sys.SignalWatcher>,
+    interrupted: std.sync.Atomic<bool>,
+) -> TtyLine needs { std.sys.Fs, std.sys.Poll, std.sys.Signals, MacosProcFfi } {
+    if poll_and_drain_sigint(watcher, interrupted) {
+        return .Interrupted
+    }
+    let .Some(tty_fd) = open_private_tty_nonblock() else {
+        return .Failed
+    }
+    defer std.sys.Fs.close_quiet(move tty_fd)
+
+    let .Some(poller) = (try std.sys.Poll.open()).ok() else {
+        return .Failed
+    }
+    defer {
+        let _ = try std.sys.Poll.close(mut poller)
+    }
+
+    let tty_tok = std.sys.Token { raw: 1u64 }
+    let sig_tok = std.sys.Token { raw: 2u64 }
+    if !register_poll_readable(mut poller, tty_fd.borrow(), tty_tok) {
+        return .Failed
+    }
+    if watcher is .Some(w) {
+        if std.sys.Signals.poll_fd(w) is .Some(sfd) {
+            if !register_poll_readable(mut poller, sfd, sig_tok) {
+                return .Failed
+            }
         }
     }
 
-    fn ports_for_pids(pids: [i32], all_states: bool) -> Vec<PortBinding> {
+    let events: Vec<std.sys.PollEvent> = Vec.with_capacity(4u64)
+    let chunk = std.bytes.Bytes.with_capacity(4096u64)
+
+    loop {
+        if poll_and_drain_sigint(watcher, interrupted) {
+            return .Interrupted
+        }
+        let wait_ok = try {
+            let _ = std.sys.Poll.wait(mut poller, mut events, .None)?
+            true
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                if !std.sys.IoKind.is_interrupted(kind) {
+                    if poll_and_drain_sigint(watcher, interrupted) {
+                        return .Interrupted
+                    }
+                    return .Failed
+                }
+                false
+            },
+        }
+        if poll_and_drain_sigint(watcher, interrupted) {
+            return .Interrupted
+        }
+        if !wait_ok {
+            continue
+        }
+
+        if !events.any({ ev => ev.token.raw == tty_tok.raw }) {
+            continue
+        }
+
+        loop {
+            chunk.clear()
+            let read_res: Result<u64, std.sys.IoError> = try std.sys.Fs.read_some_max(tty_fd, mut chunk, 4096u64)
+            match read_res {
+                .Ok(0u64) => {
+                    if poll_and_drain_sigint(watcher, interrupted) {
+                        return .Interrupted
+                    }
+                    return .Eof
+                },
+                .Ok(n) => {
+                    if chunk.byte(n - 1u64) != '\n' {
+                        if poll_and_drain_sigint(watcher, interrupted) {
+                            return .Interrupted
+                        }
+                        return .Eof
+                    }
+                    chunk.truncate(n - 1u64)
+                    if !chunk.is_empty() && chunk.byte(chunk.len() - 1u64) == '\r' {
+                        chunk.truncate(chunk.len() - 1u64)
+                    }
+                    if chunk.len() > 1022u64 {
+                        return .TooLong
+                    }
+                    return .Line(chunk.into_str_lossy())
+                },
+                .Err(std.sys.IoError { kind: .WouldBlock, .. }) => break,
+                .Err(std.sys.IoError { kind, .. }) => {
+                    if poll_and_drain_sigint(watcher, interrupted) {
+                        return .Interrupted
+                    }
+                    if std.sys.IoKind.is_interrupted(kind) {
+                        continue
+                    }
+                    return .Failed
+                },
+            }
+        }
+    }
+}
+
+pub layer Platform.Live: Platform needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Process,
+    std.sys.Poll,
+    std.sys.Signals,
+    std.sys.Stdio,
+    MacosProcFfi,
+} {
+    let watcher: Option<std.sys.SignalWatcher> = open_signal_watcher()
+    defer close_signal_watcher(move watcher)
+    let interrupted: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+
+    fn snapshot(scan_all_ports: bool) -> Snapshot {
+        let snap = match std.os.target() {
+            .MacOs => macos_snapshot(scan_all_ports),
+            .Linux => linux_snapshot(scan_all_ports),
+            _ => Snapshot.empty(),
+        }
+        let pid = std.os.current_pid().to_i32()
+        if snap.procs.any({ p => p.pid == pid }) { snap } else { Snapshot.failed() }
+    }
+
+    fn ports_for_pids(pids: [i32]) -> Vec<PortBinding> {
         match std.os.target() {
-            .MacOs => macos_ports_for_pids(pids, all_states),
-            .Linux => linux_ports_for_pids(pids, all_states),
+            .MacOs => macos_ports_for_pids(pids),
+            .Linux => linux_ports_for_pids(pids),
             _ => [],
         }
     }
@@ -80,34 +265,50 @@ pub layer Platform.Live: Platform needs { std.sys.Fs, PosixSignalFfi, MacosProcF
     }
 
     fn sleep_ms(ms: u64) -> bool {
-        PosixSignalFfi.garrote_sleep_ms(ms) != 0
+        if poll_and_drain_sigint(watcher, interrupted) {
+            return false
+        }
+        if ms == 0u64 {
+            return true
+        }
+        let ns = if ms > std.u64.MAX / 1000000u64 {
+            std.u64.MAX
+        } else {
+            ms * 1000000u64
+        }
+        if watcher is .Some(w) {
+            let got = try {
+                std.sys.Signals.wait(w, .Some(ns))?
+            } catch {
+                std.sys.IoError { .. } => .None,
+            }
+            if got.is_some() {
+                interrupted.store(true, .Release)
+                return false
+            }
+            return !poll_and_drain_sigint(watcher, interrupted)
+        }
+        std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+        true
     }
 
     fn is_interrupted() -> bool {
-        PosixSignalFfi.garrote_was_interrupted() != 0
+        poll_and_drain_sigint(watcher, interrupted)
     }
 
     fn read_tty_line() -> TtyLine {
-        let buf = std.bytes.Bytes.with_capacity(4096u64)
-        buf.resize(4096u64, 0u8)
-        let dst = buf.slice_mut(0u64, 4096u64)
-        let out_len: i32 = 0
-        let rc = PosixSignalFfi.garrote_read_tty_line(mut dst, mut out_len)
-        if rc == -2 || PosixSignalFfi.garrote_was_interrupted() != 0 {
-            return .Interrupted
-        }
-        if rc <= 0 {
-            return .Eof
-        }
-        let n = if out_len > 0 { out_len.to_u64() } else { 0u64 }
-        .Line(std.text.from_utf8_lossy(buf.view_range(0u64, n)))
+        read_tty_line_nonblock(watcher, interrupted)
     }
 
     fn now_ms() -> u64 {
-        PosixSignalFfi.garrote_monotonic_ms()
+        std.sys.Clock.now() / 1000000u64
     }
 
     fn self_pid() -> i32 {
         std.os.current_pid().to_i32()
+    }
+
+    fn target_os() -> std.os.Os {
+        std.os.target()
     }
 }

@@ -1,10 +1,7 @@
 {
   "name": "garrote",
   "version": "0.1.0",
-  "toolchain": "0.0.22",
+  "toolchain": "0.0.25",
   "siteUrl": "https://garrote.hu553in.dev",
-  "repoUrl": "https://github.com/hu553in/garrote",
-  "bloodUrl": "https://blood-lang.org",
-  "homebrewFormula": "hu553in/tap/garrote",
-  "platforms": "macOS 15+ arm64 and Linux x86-64"
+  "repoUrl": "https://github.com/hu553in/garrote"
 }

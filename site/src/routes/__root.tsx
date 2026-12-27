@@ -1,25 +1,31 @@
 import { createRootRoute, HeadContent, Outlet, Scripts } from '@tanstack/react-router';
 
-import { SITE_META } from '../content/agent-doc';
+import { CANONICAL_ROOT } from '../content/meta';
 
 import appCss from '../styles/garrote.css?url';
 
-const CANONICAL_URL = `${SITE_META.siteUrl.replace(/\/$/u, '')}/`;
-const PAGE_TITLE = 'Garrote — fast process and port killer, written in Blood';
+const PAGE_TITLE = 'Garrote | Native process and port killer in Blood';
 const PAGE_DESCRIPTION =
-  'A stupidly fast native process and port killer written in Blood. Graceful --bleed escalation (SIGINT -> SIGTERM -> SIGKILL), safe --tree kill, ancestor guardrails, and --json v1.';
+  'Native process and port killer for macOS and Linux written in Blood. Escalates signals with --bleed, stops process trees, protects ancestors, and emits JSON v1.';
+
+const PRELOADED_FONTS = [
+  '/fonts/anton.woff2',
+  '/fonts/openmono-kinky-400.woff2',
+  '/fonts/openmono-brand-700.woff2',
+  '/fonts/openmono-cond-500.woff2',
+] as const;
 
 export const Route = createRootRoute({
   head: () => ({
     meta: [
       { charSet: 'utf-8' },
-      { name: 'viewport', content: 'width=device-width, initial-scale=1' },
+      { name: 'viewport', content: 'width=device-width, initial-scale=1, viewport-fit=cover' },
       { title: PAGE_TITLE },
       { name: 'description', content: PAGE_DESCRIPTION },
-      { name: 'theme-color', content: '#090909' },
+      { name: 'theme-color', content: '#0a0a0a' },
       { property: 'og:type', content: 'website' },
       { property: 'og:site_name', content: 'Garrote' },
-      { property: 'og:url', content: CANONICAL_URL },
+      { property: 'og:url', content: CANONICAL_ROOT },
       { property: 'og:title', content: PAGE_TITLE },
       { property: 'og:description', content: PAGE_DESCRIPTION },
       { name: 'twitter:card', content: 'summary' },
@@ -27,38 +33,17 @@ export const Route = createRootRoute({
       { name: 'twitter:description', content: PAGE_DESCRIPTION },
     ],
     links: [
-      { rel: 'canonical', href: CANONICAL_URL },
+      { rel: 'canonical', href: CANONICAL_ROOT },
       { rel: 'alternate', type: 'text/markdown', href: '/index.md' },
       { rel: 'describedby', href: '/llms.txt' },
       { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' },
-      {
-        rel: 'preload',
-        href: '/fonts/anton.woff2',
-        as: 'font',
+      ...PRELOADED_FONTS.map(href => ({
+        rel: 'preload' as const,
+        href,
+        as: 'font' as const,
         type: 'font/woff2',
-        crossOrigin: 'anonymous',
-      },
-      {
-        rel: 'preload',
-        href: '/fonts/openmono-kinky-400.woff2',
-        as: 'font',
-        type: 'font/woff2',
-        crossOrigin: 'anonymous',
-      },
-      {
-        rel: 'preload',
-        href: '/fonts/openmono-brand-700.woff2',
-        as: 'font',
-        type: 'font/woff2',
-        crossOrigin: 'anonymous',
-      },
-      {
-        rel: 'preload',
-        href: '/fonts/openmono-cond-500.woff2',
-        as: 'font',
-        type: 'font/woff2',
-        crossOrigin: 'anonymous',
-      },
+        crossOrigin: 'anonymous' as const,
+      })),
       { rel: 'stylesheet', href: appCss },
     ],
   }),
@@ -71,7 +56,7 @@ function RootDocument() {
       <head>
         <HeadContent />
       </head>
-      <body style={{ margin: 0, background: '#090909' }}>
+      <body>
         <Outlet />
         <Scripts />
       </body>

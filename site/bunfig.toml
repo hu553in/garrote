@@ -6,7 +6,7 @@ arrowParens = "avoid"
 bracketSameLine = false
 bracketSpacing = true
 endOfLine = "lf"
-ignorePatterns = ["src/routeTree.gen.ts"]
+ignorePatterns = ["src/routeTree.gen.ts", "src/data/**"]
 jsxSingleQuote = true
 printWidth = 100
 proseWrap = "always"
@@ -19,8 +19,11 @@ tabWidth = 2
 trailingComma = "es5"
 useTabs = false
 
+[fmt.sortTailwindcss]
+stylesheet = "./src/styles/garrote.css"
+
 [lint]
-ignorePatterns = ["src/routeTree.gen.ts"]
+ignorePatterns = ["src/routeTree.gen.ts", "src/data/**"]
 reportUnusedDisableDirectives = "error"
 typeAware = true
 
@@ -31,7 +34,7 @@ perf = "error"
 suspicious = "error"
 
 [lint.rules]
-"import/no-unassigned-import" = ["error", { allow = ["**/*.css"] }]
+"import/no-unassigned-import" = "error"
 "max-lines" = "off"
 "max-lines-per-function" = "off"
 "no-alert" = "error"

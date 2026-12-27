@@ -1,118 +1,123 @@
-namespace garrote;
+namespace garrote
 
 pub struct ListResolution {
     pub processes: Vec<ProcessInfo>
-    pub ports_by_pid: Map<i32, Vec<PortBinding>>
+    pub ports_by_pid: Map<i32, Vec<u16>>
     pub unmatched: Vec<str>
     pub hidden_ports: Vec<HiddenPortJson>
     pub inaccessible_count: u32
-    pub root_pids: Vec<i32>
+    pub snapshot_failed: bool
 }
 
-pub fn targets_need_all_ports(targets: Vec<TargetSpec>) -> bool {
-    for spec in targets {
-        if spec.target is .Port(_) | .Tcp(_) {
-            return true
-        }
-    }
-    false
+@derive(Copy, std.Eq)
+priv struct MatchedEntry {
+    idx: u64
+    explicit_pid: bool
 }
 
-priv fn ports_for_pid_strings(pid: i32, ports: Vec<PortBinding>) -> Vec<str> {
-    let out: Vec<str> = []
-    for b in ports {
-        if b.pid == pid && b.listening {
-            let label = format_port(b.proto, b.local_port)
-            if !out.contains(label) {
-                out.push(label)
-            }
-        }
-    }
-    out
+priv fn targets_need_all_ports(targets: Vec<TargetSpec>) -> bool {
+    targets.any { spec => spec.target is .Port(_) }
 }
 
-priv fn min_listening_port(pid: i32, ports_by_pid: Map<i32, Vec<PortBinding>>) -> Option<u16> {
-    let view_opt = ports_by_pid.get_view(pid)
-    let .Some(list) = view_opt else { return .None }
-    let best: Option<u16> = .None
-    for b in list.view_of() {
-        if b.listening {
-            best = match best {
-                .None => .Some(b.local_port),
-                .Some(cur) => if b.local_port < cur { .Some(b.local_port) } else { .Some(cur) },
-            }
-        }
-    }
-    best
+pub fn format_proc_ports(pid: i32, ports_by_pid: Map<i32, Vec<u16>>) -> Vec<str> {
+    let .Some(list) = ports_by_pid.get_view(pid) else { return [] }
+    ["tcp:$port" for port in list.view_of()]
 }
 
-priv fn group_ports_by_pid(ports: Vec<PortBinding>) -> Map<i32, Vec<PortBinding>> {
-    let by_pid: Map<i32, Vec<PortBinding>> = Map.new()
+priv fn group_ports_by_pid(ports: [PortBinding]) -> Map<i32, Vec<u16>> {
+    let by_pid: Map<i32, Vec<u16>> = Map.new()
     for b in ports {
         if b.pid <= 0 {
             continue
         }
-        let list = by_pid.lookup(b.pid) ?? []
-        let dup = for e in list {
-            if e.proto == b.proto && e.local_port == b.local_port {
-                break true
-            }
-        } else {
-            false
+        let dup = match by_pid.get_view(b.pid) {
+            .Some(list) => list.contains(b.local_port),
+            .None => false,
         }
         if !dup {
-            list.push(b)
-            by_pid.insert(b.pid, move list)
+            std.Map.push_entry(mut by_pid, b.pid, b.local_port)
         }
     }
     by_pid
 }
 
-priv fn push_hidden_port_dedup(mut out: Vec<HiddenPortJson>, port: u16, proto: Proto, owner_uid: u32) {
-    let pstr = proto.as_str()
-    for e in out {
-        if e.port == port && e.proto == pstr && e.owner_uid == owner_uid {
-            return
-        }
+priv fn min_port_rank(pid: i32, ports_by_pid: Map<i32, Vec<u16>>) -> u64 {
+    let .Some(list) = ports_by_pid.get_view(pid) else { return 65536u64 }
+    let best: u64 = 65536u64
+    for port in list.view_of() {
+        best = std.num.min(best, port.to_u64())
+    }
+    best
+}
+
+pub fn index_procs_by_pid(procs: Vec<ProcessInfo>) -> Map<i32, u64> {
+    let by_pid: Map<i32, u64> = Map.new()
+    for i in 0u64..procs.len() {
+        by_pid.insert(procs[i].pid, i)
+    }
+    by_pid
+}
+
+pub fn fetch_ports_by_pid(pids: Vec<i32>) -> Map<i32, Vec<u16>> needs { Platform } {
+    if pids.is_empty() {
+        return Map.new()
+    }
+    group_ports_by_pid(Platform.ports_for_pids(pids.view_of()).view_of())
+}
+
+priv fn build_children_by_ppid(procs: Vec<ProcessInfo>) -> Map<i32, Vec<u64>> {
+    let children_by_ppid: Map<i32, Vec<u64>> = Map.new()
+    for i in 0u64..procs.len() {
+        std.Map.push_entry(mut children_by_ppid, procs[i].ppid, i)
+    }
+    children_by_ppid
+}
+
+priv fn push_hidden_port_dedup(mut out: Vec<HiddenPortJson>, port: u16, owner_uid: u32) {
+    if out.any({ e => e.port == port && e.proto == "tcp" && e.owner_uid == owner_uid }) {
+        return
     }
     out.push(HiddenPortJson {
         port: port,
-        proto: pstr,
+        proto: "tcp",
         owner_uid: owner_uid,
-        hint: "retry with sudo",
+        hint: "Retry with sudo.",
     })
 }
 
-pub fn push_skipped_dedup(mut out: Vec<SkippedJson>, pid: i32, name: str, reason: str) {
-    for e in out {
-        if e.pid == pid {
-            return
-        }
+pub fn push_skipped_dedup(mut out: Vec<SkippedJson>, pid: i32, name: str, reason: SkipReason) {
+    if out.any({ e => e.pid == pid }) {
+        return
     }
     out.push(SkippedJson {
         pid: pid,
         name: name.clone(),
-        reason: reason.clone(),
+        reason: reason,
     })
+}
+
+priv fn contains_fold(haystack: str, needle: str) -> bool {
+    (try std.text.find_fold_from(haystack, needle, 0u64)).ok().is_some()
 }
 
 priv fn match_target_indices(
     spec: TargetSpec,
     procs: Vec<ProcessInfo>,
-    ports: Vec<PortBinding>,
+    ports: [PortBinding],
+    self_pid: i32,
     mut hidden_ports: Vec<HiddenPortJson>,
 ) -> (Vec<u64>, bool) {
     let matched: Vec<u64> = []
     let saw_hidden = false
     match spec.target {
-        .Port(port) | .Tcp(port) => {
+        .Port(port) => {
             let matched_pids: Set<i32> = Set.new()
             for b in ports {
-                if b.local_port == port && b.listening && b.proto == Proto.Tcp {
+                if b.local_port == port {
                     if b.pid > 0 {
                         let _ = matched_pids.insert(b.pid)
                     } else {
-                        push_hidden_port_dedup(mut hidden_ports, port, b.proto, b.owner_uid)
+                        push_hidden_port_dedup(mut hidden_ports, port, b.owner_uid)
                         saw_hidden = true
                     }
                 }
@@ -132,32 +137,30 @@ priv fn match_target_indices(
             }
         },
         .Name(needle) => {
-            let needle_lc = std.text.ascii_lower_str(needle)
             for i in 0u64..procs.len() {
-                let hay_lc = std.text.ascii_lower_str(procs[i].name)
-                if std.text.contains(hay_lc, needle_lc) {
+                if contains_fold(procs[i].name, needle) {
                     matched.push(i)
                 }
             }
         },
         .Cmd(needle) => {
-            let needle_lc = std.text.ascii_lower_str(needle)
             for i in 0u64..procs.len() {
-                let hay_lc = std.text.ascii_lower_str(procs[i].cmdline)
-                if std.text.contains(hay_lc, needle_lc) {
+                if procs[i].pid == self_pid {
+                    continue
+                }
+                if contains_fold(procs[i].cmdline, needle) {
                     matched.push(i)
                 }
             }
         },
         .Regex(pat) => {
-            let matcher_opt: Option<regex.Matcher> = try {
-                .Some(regex.Matcher.compile(pat, regex.CompileOptions {})?)
-            } catch {
-                regex.Refused { .. } => .None,
-            }
+            let matcher_opt: Option<regex.Matcher> = (try regex.Matcher.compile(pat, regex.CompileOptions {})).ok()
             if matcher_opt is .Some(m) {
                 for i in 0u64..procs.len() {
-                    if m.matches(procs[i].cmdline) {
+                    if procs[i].pid == self_pid || procs[i].cmdline.is_empty() {
+                        continue
+                    }
+                    if regex.is_match(m, procs[i].cmdline) {
                         matched.push(i)
                     }
                 }
@@ -167,364 +170,198 @@ priv fn match_target_indices(
     (matched, saw_hidden)
 }
 
-priv struct TargetMatchRecord {
-    is_port_target: bool
-    is_explicit_pid: bool
-    keys: Vec<ProcKey>
-}
-
-pub fn resolve_kill_plan(opts: KillOpts) -> (ResolvedPlan, Snapshot) needs { Platform } {
-    let scan_all = targets_need_all_ports(opts.targets)
-    let snap = Platform.snapshot(scan_all, false)
-    let self_pid = Platform.self_pid()
-    let ancestors = build_ancestor_set(snap.procs, self_pid)
-    let os = std.os.target()
-
-    let ordered_keys: Vec<ProcKey> = []
-    let key_to_idx: Map<ProcKey, u64> = Map.new()
-    let explicit_map: Map<ProcKey, bool> = Map.new()
-    let seen_match_keys: Set<ProcKey> = Set.new()
-    let target_records: Vec<TargetMatchRecord> = []
-    let unmatched: Vec<str> = []
-    let hidden_ports: Vec<HiddenPortJson> = []
-    let matched_any_before_filter = false
-
-    for spec in opts.targets {
-        let is_explicit_pid = spec.target is .Pid(_)
-        let is_port_target = spec.target is .Port(_) | .Tcp(_)
-        let (idxs, saw_hidden) = match_target_indices(spec, snap.procs, snap.ports, mut hidden_ports)
-        if idxs.len() == 0u64 {
-            if !saw_hidden {
-                unmatched.push(spec.raw.clone())
-            }
-            continue
-        }
-        matched_any_before_filter = true
-        let spec_keys: Vec<ProcKey> = Vec.with_capacity(idxs.len())
-        for idx in idxs {
-            let proc = snap.procs[idx]
-            let key = ProcKey { pid: proc.pid, start_token: proc.start_token }
-            spec_keys.push(key)
-            if seen_match_keys.insert(key) {
-                ordered_keys.push(key)
-                key_to_idx.insert(key, idx)
-                explicit_map.insert(key, is_explicit_pid)
-            } else if is_explicit_pid {
-                explicit_map.insert(key, true)
-            }
-        }
-        target_records.push(TargetMatchRecord {
-            is_port_target: is_port_target,
-            is_explicit_pid: is_explicit_pid,
-            keys: spec_keys,
-        })
-    }
-
-    let candidate_indices: Vec<u64> = []
-    let allowed_keys: Set<ProcKey> = Set.new()
-    let skipped: Vec<SkippedJson> = []
-    let blocked_results: Vec<KillResultJson> = []
-
-    for key in ordered_keys {
-        let .Some(idx) = key_to_idx.lookup(key) else { continue }
-        let proc = snap.procs[idx]
-        let is_explicit_pid = explicit_map.lookup(key) ?? false
-        match evaluate_guardrail(proc, is_explicit_pid, self_pid, ancestors, os) {
-            .Allow => {
-                let _ = allowed_keys.insert(key)
-                candidate_indices.push(idx)
-            },
-            .Skip(reason) => {
-                push_skipped_dedup(mut skipped, proc.pid, proc.name, reason)
-            },
-            .BlockHard(msg) => {
-                blocked_results.push(make_no_signal_result(
-                    proc,
-                    [],
-                    "blocked_guardrail",
-                    .Some(msg),
-                ))
-            },
-            .Zombie(ppid) => {
-                blocked_results.push(make_no_signal_result(
-                    proc,
-                    [],
-                    "zombie",
-                    .Some("pid ${proc.pid} is a zombie (cannot kill; reap parent ppid=$ppid)"),
-                ))
-            },
-        }
-    }
-
-    let any_target_ambiguous = false
-    for rec in target_records {
-        if !rec.is_port_target && !rec.is_explicit_pid {
-            let surviving: u64 = 0u64
-            for k in rec.keys {
-                if allowed_keys.contains(k) {
-                    surviving = surviving + 1u64
-                }
-            }
-            if surviving > 1u64 {
-                any_target_ambiguous = true
-            }
-        }
-    }
-
-    let all_ports: Vec<PortBinding> = if scan_all {
-        snap.ports.clone()
-    } else if candidate_indices.len() > 0u64 {
-        let pids: Vec<i32> = Vec.with_capacity(candidate_indices.len())
-        for idx in candidate_indices {
-            pids.push(snap.procs[idx].pid)
-        }
-        Platform.ports_for_pids(pids.view_of(), false)
-    } else {
-        []
-    }
-
-    let candidates: Vec<Candidate> = Vec.with_capacity(candidate_indices.len())
-    for idx in candidate_indices {
-        let proc = snap.procs[idx]
-        let key = ProcKey { pid: proc.pid, start_token: proc.start_token }
-        let exp = explicit_map.lookup(key) ?? false
-        let pstrs = ports_for_pid_strings(proc.pid, all_ports)
-        candidates.push(Candidate {
-            proc: proc.clone(),
-            ports: pstrs,
-            explicit_pid: exp,
-        })
-    }
-
-    let needs_confirmation = if opts.yes || opts.dry_run {
-        false
-    } else if opts.interactive && candidates.len() > 0u64 {
-        true
-    } else {
-        any_target_ambiguous
-    }
-
-    let plan = ResolvedPlan {
-        candidates: candidates,
-        skipped: skipped,
-        blocked_results: blocked_results,
-        unmatched: unmatched,
-        hidden_ports: hidden_ports,
-        inaccessible_count: snap.inaccessible_count,
-        needs_confirmation: needs_confirmation,
-        matched_any_before_filter: matched_any_before_filter,
-    }
-    (plan, snap)
-}
-
-pub fn collect_guarded_descendants(
-    procs: Vec<ProcessInfo>,
-    seed_pids: Vec<i32>,
-    seed_depths: Vec<u32>,
-    already_known: Set<i32>,
-    self_pid: i32,
-    ancestors: Set<i32>,
-    os: std.os.Os,
+priv fn apply_guardrail_to_candidate(
+    ctx: GuardrailCtx,
+    proc: ProcessInfo,
+    explicit_pid: bool,
+    mut allowed: Vec<KillTarget>,
     mut skipped: Vec<SkippedJson>,
-) -> Vec<(ProcessInfo, u32)> {
-    let children_by_ppid: Map<i32, Vec<u64>> = Map.new()
-    for i in 0u64..procs.len() {
-        let ppid = procs[i].ppid
-        let list = children_by_ppid.lookup(ppid) ?? []
-        list.push(i)
-        children_by_ppid.insert(ppid, move list)
+    mut pre_results: Vec<KillResultJson>,
+) -> bool {
+    match ctx.evaluate(proc, explicit_pid) {
+        .Allow => {
+            allowed.push(KillTarget {
+                proc: proc.clone(),
+                ports: [],
+                explicit_pid: explicit_pid,
+                direct: true,
+            })
+            true
+        },
+        .Skip(reason) => {
+            push_skipped_dedup(mut skipped, proc.pid, proc.name, reason)
+            false
+        },
+        .BlockHard(msg) => {
+            pre_results.push(make_no_signal_result(proc, [], .BlockedGuardrail, .Some(msg)))
+            false
+        },
+        .Zombie(ppid) => {
+            pre_results.push(make_no_signal_result(
+                proc,
+                [],
+                .Zombie,
+                .Some(format_zombie_error(proc.pid, ppid)),
+            ))
+            false
+        },
     }
+}
 
-    let visited = already_known.clone()
-    let q_pids: Vec<i32> = []
-    let q_depths: Vec<u32> = []
-    let max_seed_depth: u32 = 0u32
-    for d in seed_depths {
-        if d > max_seed_depth {
-            max_seed_depth = d
-        }
-    }
-    let sd: u32 = 0u32
-    while sd <= max_seed_depth {
-        for i in 0u64..seed_pids.len() {
-            if seed_depths[i] == sd {
-                let rp = seed_pids[i]
-                let _ = visited.insert(rp)
-                q_pids.push(rp)
-                q_depths.push(sd)
-            }
-        }
-        sd = sd + 1u32
-    }
-
-    let out: Vec<(ProcessInfo, u32)> = []
+priv fn drain_guarded_bfs(
+    procs: Vec<ProcessInfo>,
+    children_by_ppid: Map<i32, Vec<u64>>,
+    override_targets: Vec<KillTarget>,
+    override_by_pid: Map<i32, u64>,
+    pass_through: Set<i32>,
+    ctx: GuardrailCtx,
+    mut visited: Set<i32>,
+    mut queue: Vec<(i32, u32)>,
+    mut out: Vec<KillTarget>,
+    mut skipped: Vec<SkippedJson>,
+) {
     let head: u64 = 0u64
-    while head < q_pids.len() {
-        let cur = q_pids[head]
-        let cur_depth = q_depths[head]
-        head = head + 1u64
-        let kids_opt = children_by_ppid.get_view(cur)
-        let .Some(kid_indices) = kids_opt else { continue }
+    while head < queue.len() {
+        let (cur, cur_depth) = queue[head]
+        head += 1u64
+        let .Some(kid_indices) = children_by_ppid.get_view(cur) else { continue }
+        let position = TreePosition { depth: cur_depth + 1u32, parent_pid: cur }
         for idx in kid_indices.view_of() {
             let child = procs[idx]
-            if visited.contains(child.pid) {
+            if !visited.insert(child.pid) {
                 continue
             }
-            match evaluate_guardrail(child, false, self_pid, ancestors, os) {
+            if pass_through.contains(child.pid) {
+                queue.push((child.pid, position.depth))
+                continue
+            }
+            if override_by_pid.lookup(child.pid) is .Some(oidx) {
+                let ot = override_targets[oidx].clone()
+                ot.tree = position
+                out.push(ot)
+                queue.push((child.pid, position.depth))
+                continue
+            }
+            match ctx.evaluate(child, false) {
                 .Allow => {
-                    let _ = visited.insert(child.pid)
-                    out.push((child.clone(), cur_depth + 1u32))
-                    q_pids.push(child.pid)
-                    q_depths.push(cur_depth + 1u32)
+                    out.push(KillTarget {
+                        proc: child.clone(),
+                        ports: [],
+                        tree: position,
+                        explicit_pid: false,
+                        direct: false,
+                    })
+                    queue.push((child.pid, position.depth))
                 },
                 .Skip(reason) => {
-                    let _ = visited.insert(child.pid)
                     push_skipped_dedup(mut skipped, child.pid, child.name, reason)
                 },
-                .BlockHard(_) | .Zombie(_) => {
-                    let _ = visited.insert(child.pid)
-                },
+                .BlockHard(_) | .Zombie(_) => (),
             }
         }
     }
-    out
+    queue.clear()
 }
 
-pub fn build_initial_tree_plan(
-    candidates: Vec<Candidate>,
-    snap: Snapshot,
-    self_pid: i32,
-    ancestors: Set<i32>,
-    os: std.os.Os,
-) -> TreePlan {
-    let snap_by_pid: Map<i32, u64> = Map.new()
-    let children_by_ppid: Map<i32, Vec<u64>> = Map.new()
-    for i in 0u64..snap.procs.len() {
-        snap_by_pid.insert(snap.procs[i].pid, i)
-        let ppid = snap.procs[i].ppid
-        let list = children_by_ppid.lookup(ppid) ?? []
-        list.push(i)
-        children_by_ppid.insert(ppid, move list)
-    }
+priv fn build_initial_tree_plan(
+    root_targets: Vec<KillTarget>,
+    procs: Vec<ProcessInfo>,
+    ctx: GuardrailCtx,
+    mut skipped: Vec<SkippedJson>,
+) -> Vec<KillTarget> {
+    let snap_by_pid = index_procs_by_pid(procs)
+    let children_by_ppid = build_children_by_ppid(procs)
 
     let cand_by_pid: Map<i32, u64> = Map.new()
-    for i in 0u64..candidates.len() {
-        let pid = candidates[i].proc.pid
-        if cand_by_pid.lookup(pid).is_none() {
+    for i in 0u64..root_targets.len() {
+        let pid = root_targets[i].proc.pid
+        if !cand_by_pid.contains(pid) {
             cand_by_pid.insert(pid, i)
         }
     }
 
     let has_cand_ancestor: Set<i32> = Set.new()
-    for c in candidates {
+    for c in root_targets {
         let cur = c.proc.ppid
         let walk_seen: Set<i32> = Set.new()
         let _ = walk_seen.insert(c.proc.pid)
-        let hops: u32 = 0u32
-        while hops < 1024u32 && cur > 1 {
+        while cur > 1 {
             if !walk_seen.insert(cur) {
                 break
             }
-            if cand_by_pid.lookup(cur).is_some() {
+            if cand_by_pid.contains(cur) {
                 let _ = has_cand_ancestor.insert(c.proc.pid)
                 break
             }
             let .Some(pidx) = snap_by_pid.lookup(cur) else { break }
-            let pproc = snap.procs[pidx]
-            if evaluate_guardrail(pproc, false, self_pid, ancestors, os) != GuardrailDecision.Allow {
+            let pproc = procs[pidx]
+            if ctx.evaluate(pproc, false) != .Allow {
                 break
             }
             cur = pproc.ppid
-            hops = hops + 1u32
         }
     }
 
-    let nodes: Vec<TreeNode> = []
-    let skipped: Vec<SkippedJson> = []
+    let nodes: Vec<KillTarget> = []
     let visited: Set<i32> = Set.new()
-    let q_pids: Vec<i32> = []
-    let q_depths: Vec<u32> = []
+    let queue: Vec<(i32, u32)> = []
 
-    for c in candidates {
+    for c in root_targets {
         if !has_cand_ancestor.contains(c.proc.pid) && visited.insert(c.proc.pid) {
-            nodes.push(TreeNode {
-                proc: c.proc.clone(),
-                ports: c.ports.clone(),
-                is_root: true,
-                is_direct_target: true,
-                depth: 0u32,
-                explicit_pid: c.explicit_pid,
-            })
-            q_pids.push(c.proc.pid)
-            q_depths.push(0u32)
+            let node = c.clone()
+            node.tree = TreePosition {}
+            nodes.push(node)
+            queue.push((c.proc.pid, 0u32))
         }
     }
 
-    let head: u64 = 0u64
     loop {
-        while head < q_pids.len() {
-            let cur = q_pids[head]
-            let cur_depth = q_depths[head]
-            head = head + 1u64
-            let kids_opt = children_by_ppid.get_view(cur)
-            let .Some(kid_indices) = kids_opt else { continue }
-            for idx in kid_indices.view_of() {
-                let child = snap.procs[idx]
-                if visited.contains(child.pid) {
-                    continue
+        drain_guarded_bfs(
+            procs,
+            children_by_ppid,
+            root_targets,
+            cand_by_pid,
+            Set.new(),
+            ctx,
+            mut visited,
+            mut queue,
+            mut nodes,
+            mut skipped,
+        )
+        let added_cycle_root = for i in 0u64..root_targets.len() {
+            let c = root_targets[i]
+            if visited.contains(c.proc.pid) {
+                continue
+            }
+            let seed_idx = i
+            let cur_pid = c.proc.pid
+            let cur_ppid = c.proc.ppid
+            let walk: Set<i32> = Set.new()
+            while cur_ppid > 1 && walk.insert(cur_pid) {
+                if visited.contains(cur_ppid) {
+                    break
                 }
-                if cand_by_pid.lookup(child.pid) is .Some(cidx) {
-                    let _ = visited.insert(child.pid)
-                    let cc = candidates[cidx]
-                    nodes.push(TreeNode {
-                        proc: cc.proc.clone(),
-                        ports: cc.ports.clone(),
-                        is_root: false,
-                        is_direct_target: true,
-                        depth: cur_depth + 1u32,
-                        explicit_pid: cc.explicit_pid,
-                    })
-                    q_pids.push(child.pid)
-                    q_depths.push(cur_depth + 1u32)
-                } else {
-                    match evaluate_guardrail(child, false, self_pid, ancestors, os) {
-                        .Allow => {
-                            let _ = visited.insert(child.pid)
-                            let pstrs = ports_for_pid_strings(child.pid, snap.ports)
-                            nodes.push(TreeNode {
-                                proc: child.clone(),
-                                ports: pstrs,
-                                is_root: false,
-                                is_direct_target: false,
-                                depth: cur_depth + 1u32,
-                                explicit_pid: false,
-                            })
-                            q_pids.push(child.pid)
-                            q_depths.push(cur_depth + 1u32)
-                        },
-                        .Skip(reason) => {
-                            let _ = visited.insert(child.pid)
-                            push_skipped_dedup(mut skipped, child.pid, child.name, reason)
-                        },
-                        .BlockHard(_) | .Zombie(_) => {
-                            let _ = visited.insert(child.pid)
-                        },
+                if cand_by_pid.lookup(cur_ppid) is .Some(cidx) {
+                    seed_idx = cidx
+                    cur_pid = root_targets[cidx].proc.pid
+                    cur_ppid = root_targets[cidx].proc.ppid
+                } else if snap_by_pid.lookup(cur_ppid) is .Some(pidx) {
+                    let pproc = procs[pidx]
+                    if ctx.evaluate(pproc, false) != .Allow {
+                        break
                     }
+                    cur_pid = pproc.pid
+                    cur_ppid = pproc.ppid
+                } else {
+                    break
                 }
             }
-        }
-        let added_cycle_root = for c in candidates {
-            if visited.insert(c.proc.pid) {
-                nodes.push(TreeNode {
-                    proc: c.proc.clone(),
-                    ports: c.ports.clone(),
-                    is_root: true,
-                    is_direct_target: true,
-                    depth: 0u32,
-                    explicit_pid: c.explicit_pid,
-                })
-                q_pids.push(c.proc.pid)
-                q_depths.push(0u32)
+            let seed = root_targets[seed_idx]
+            if visited.insert(seed.proc.pid) {
+                let node = seed.clone()
+                node.tree = TreePosition {}
+                nodes.push(node)
+                queue.push((seed.proc.pid, 0u32))
                 break true
             }
         } else {
@@ -535,202 +372,580 @@ pub fn build_initial_tree_plan(
         }
     }
 
-    TreePlan {
-        nodes: nodes,
-        skipped: skipped,
-    }
+    nodes
 }
 
-pub fn collect_list_subtree(procs: Vec<ProcessInfo>, root_pids: Vec<i32>) -> Vec<ProcessInfo> {
-    let by_pid: Map<i32, u64> = Map.new()
-    let children_by_ppid: Map<i32, Vec<u64>> = Map.new()
-    for i in 0u64..procs.len() {
-        by_pid.insert(procs[i].pid, i)
-        let ppid = procs[i].ppid
-        let list = children_by_ppid.lookup(ppid) ?? []
-        list.push(i)
-        children_by_ppid.insert(ppid, move list)
+pub fn collect_guarded_descendants(
+    procs: Vec<ProcessInfo>,
+    move seeds: Vec<(i32, u32)>,
+    move already_known: Set<i32>,
+    pass_through: Set<i32>,
+    ctx: GuardrailCtx,
+    mut skipped: Vec<SkippedJson>,
+) -> Vec<KillTarget> {
+    let children_by_ppid = build_children_by_ppid(procs)
+    let visited = already_known
+    for seed in seeds {
+        let _ = visited.insert(seed.0)
     }
-    let visited: Set<i32> = Set.new()
-    let queue: Vec<i32> = []
-    let out: Vec<ProcessInfo> = []
-    for rp in root_pids {
-        if visited.insert(rp) {
-            if by_pid.lookup(rp) is .Some(idx) {
-                out.push(procs[idx].clone())
-                queue.push(rp)
-            }
-        }
-    }
-    let head: u64 = 0u64
-    while head < queue.len() {
-        let cur = queue[head]
-        head = head + 1u64
-        let kids_opt = children_by_ppid.get_view(cur)
-        let .Some(kid_indices) = kids_opt else { continue }
-        for idx in kid_indices.view_of() {
-            let child = procs[idx]
-            if visited.insert(child.pid) {
-                out.push(child.clone())
-                queue.push(child.pid)
-            }
-        }
-    }
+    let queue = seeds
+
+    let out: Vec<KillTarget> = []
+    let empty_overrides: Vec<KillTarget> = []
+    let empty_map: Map<i32, u64> = Map.new()
+    drain_guarded_bfs(
+        procs,
+        children_by_ppid,
+        empty_overrides,
+        empty_map,
+        pass_through,
+        ctx,
+        mut visited,
+        mut queue,
+        mut out,
+        mut skipped,
+    )
     out
 }
 
-pub fn resolve_list(opts: ListOpts) -> ListResolution needs { Platform } {
-    let has_targets = opts.targets.len() > 0u64
-    let scan_all = !has_targets || opts.ports_only || targets_need_all_ports(opts.targets)
-    let snap = Platform.snapshot(scan_all, false)
+pub fn resolve_kill_plan(opts: KillOpts) -> ResolvedPlan needs { Platform } {
+    let scan_all = targets_need_all_ports(opts.targets)
+    let snap = Platform.snapshot(scan_all)
+    if snap.failed {
+        return ResolvedPlan {
+            targets: [],
+            skipped: [],
+            pre_results: [],
+            unmatched: [],
+            hidden_ports: [],
+            inaccessible_count: 0u32,
+            needs_confirmation: false,
+            snapshot_failed: true,
+        }
+    }
+    let ctx = GuardrailCtx.from_procs(snap.procs)
+    let snap_ports: [PortBinding] = match snap.ports {
+        .Some(ports) => ports.view_of(),
+        .None => [],
+    }
 
+    let matched: Vec<MatchedEntry> = []
+    let pos_by_key: Map<ProcKey, u64> = Map.new()
+    let ambiguous_target_keys: Vec<Vec<ProcKey>> = []
     let unmatched: Vec<str> = []
     let hidden_ports: Vec<HiddenPortJson> = []
-    let selected: Vec<ProcessInfo> = []
-    let root_pids: Vec<i32> = []
 
-    if !has_targets {
-        for b in snap.ports {
-            if b.pid == 0 && b.listening {
-                push_hidden_port_dedup(mut hidden_ports, b.local_port, b.proto, b.owner_uid)
-            }
-        }
-        let ports_by_pid = group_ports_by_pid(snap.ports)
-        for p in snap.procs {
-            if opts.ports_only {
-                if min_listening_port(p.pid, ports_by_pid).is_none() {
-                    continue
-                }
-            }
-            selected.push(p.clone())
-        }
-        selected.sort_by(|a: ProcessInfo, b: ProcessInfo| -> std.Ordering {
-            let pa = min_listening_port(a.pid, ports_by_pid)
-            let pb = min_listening_port(b.pid, ports_by_pid)
-            match pa {
-                .Some(va) => match pb {
-                    .Some(vb) => {
-                        let c = va.cmp(vb)
-                        if c == std.Ordering.Equal { a.pid.cmp(b.pid) } else { c }
-                    },
-                    .None => std.Ordering.Less,
-                },
-                .None => match pb {
-                    .Some(_) => std.Ordering.Greater,
-                    .None => a.pid.cmp(b.pid),
-                },
-            }
-        })
-        let present: Set<i32> = Set.new()
-        for p in selected {
-            let _ = present.insert(p.pid)
-        }
-        for p in selected {
-            if p.ppid <= 1 || !present.contains(p.ppid) {
-                root_pids.push(p.pid)
-            }
-        }
-        return ListResolution {
-            processes: selected,
-            ports_by_pid: ports_by_pid,
-            unmatched: unmatched,
-            hidden_ports: hidden_ports,
-            inaccessible_count: snap.inaccessible_count,
-            root_pids: root_pids,
-        }
-    }
-
-    let initial_ports_by_pid: Map<i32, Vec<PortBinding>> = if scan_all {
-        group_ports_by_pid(snap.ports)
-    } else {
-        Map.new()
-    }
-
-    let seen_keys: Set<ProcKey> = Set.new()
+    let self_pid = Platform.self_pid()
+    let need_ambiguity_check = !opts.yes && !opts.dry_run && !opts.interactive
     for spec in opts.targets {
-        let (idxs, saw_hidden) = match_target_indices(spec, snap.procs, snap.ports, mut hidden_ports)
-        if idxs.len() == 0u64 {
+        let is_explicit_pid = spec.target is .Pid(_)
+        let is_port_target = spec.target is .Port(_)
+        let (idxs, saw_hidden) = match_target_indices(spec, snap.procs, snap_ports, self_pid, mut hidden_ports)
+        if idxs.is_empty() {
             if !saw_hidden {
                 unmatched.push(spec.raw.clone())
             }
             continue
         }
-        let spec_procs: Vec<ProcessInfo> = if opts.tree {
-            let spec_roots: Vec<i32> = Vec.with_capacity(idxs.len())
-            for idx in idxs {
-                spec_roots.push(snap.procs[idx].pid)
+        let track_ambiguity = need_ambiguity_check && !is_port_target && !is_explicit_pid && idxs.len() > 1u64
+        let spec_keys: Vec<ProcKey> = if track_ambiguity { Vec.with_capacity(idxs.len()) } else { [] }
+        let spec_seen: Set<ProcKey> = Set.new()
+        for idx in idxs {
+            let key = snap.procs[idx].key()
+            if track_ambiguity && spec_seen.insert(key) {
+                spec_keys.push(key)
             }
-            collect_list_subtree(snap.procs, spec_roots)
-        } else {
-            let direct: Vec<ProcessInfo> = Vec.with_capacity(idxs.len())
-            for idx in idxs {
-                direct.push(snap.procs[idx].clone())
-            }
-            direct
-        }
-
-        let kept_any_for_spec = false
-        for proc in spec_procs {
-            if opts.ports_only && min_listening_port(proc.pid, initial_ports_by_pid).is_none() {
-                continue
-            }
-            kept_any_for_spec = true
-            let key = ProcKey { pid: proc.pid, start_token: proc.start_token }
-            if seen_keys.insert(key) {
-                selected.push(proc.clone())
+            match pos_by_key.lookup(key) {
+                .None => {
+                    pos_by_key.insert(key, matched.len())
+                    matched.push(MatchedEntry { idx: idx, explicit_pid: is_explicit_pid })
+                },
+                .Some(pos) => {
+                    if is_explicit_pid {
+                        matched[pos].explicit_pid = true
+                    }
+                },
             }
         }
-        if !kept_any_for_spec && !saw_hidden {
-            unmatched.push(spec.raw.clone())
+        if track_ambiguity {
+            ambiguous_target_keys.push(spec_keys)
         }
     }
 
-    let ports_by_pid = if scan_all {
-        initial_ports_by_pid
-    } else if selected.len() > 0u64 {
-        let pids: Vec<i32> = Vec.with_capacity(selected.len())
-        for p in selected {
-            pids.push(p.pid)
+    let root_targets: Vec<KillTarget> = []
+    let allowed_keys: Set<ProcKey> = Set.new()
+    let skipped: Vec<SkippedJson> = []
+    let pre_results: Vec<KillResultJson> = []
+    for entry in matched {
+        let proc = snap.procs[entry.idx]
+        if apply_guardrail_to_candidate(
+            ctx,
+            proc,
+            entry.explicit_pid,
+            mut root_targets,
+            mut skipped,
+            mut pre_results,
+        ) {
+            let _ = allowed_keys.insert(proc.key())
         }
-        group_ports_by_pid(Platform.ports_for_pids(pids.view_of(), false))
+    }
+
+    let any_target_ambiguous = ambiguous_target_keys.any { keys =>
+        keys.count { k => allowed_keys.contains(k) } > 1u64
+    }
+
+    let targets: Vec<KillTarget> = if opts.tree && !root_targets.is_empty() {
+        build_initial_tree_plan(root_targets, snap.procs, ctx, mut skipped)
+    } else {
+        root_targets
+    }
+
+    if !targets.is_empty() || !pre_results.is_empty() {
+        let ports_by_pid = if snap.ports.is_some() {
+            group_ports_by_pid(snap_ports)
+        } else if Platform.is_interrupted() {
+            Map.new()
+        } else {
+            let pids = [t.proc.pid for t in targets]
+            for r in pre_results {
+                if r.outcome != .Zombie {
+                    pids.push(r.pid)
+                }
+            }
+            fetch_ports_by_pid(pids)
+        }
+        for t in mut targets {
+            t.ports = format_proc_ports(t.proc.pid, ports_by_pid)
+        }
+        for r in mut pre_results {
+            r.ports = format_proc_ports(r.pid, ports_by_pid)
+        }
+    }
+
+    let needs_confirmation = if opts.yes || opts.dry_run {
+        false
+    } else if opts.interactive && !targets.is_empty() {
+        true
+    } else {
+        any_target_ambiguous
+    }
+
+    ResolvedPlan {
+        targets: targets,
+        skipped: skipped,
+        pre_results: pre_results,
+        unmatched: unmatched,
+        hidden_ports: hidden_ports,
+        inaccessible_count: snap.inaccessible_count,
+        needs_confirmation: needs_confirmation,
+        snapshot_failed: false,
+    }
+}
+
+pub fn compute_tree_positions(
+    targets: [(i32, i32)],
+    parents: Map<i32, i32>,
+    boundaries: Set<i32>,
+) -> Vec<TreePosition> {
+    let n = targets.len()
+    let positions: Vec<TreePosition> = Vec.with_capacity(n)
+    let idx_by_pid: Map<i32, u64> = Map.new()
+    for i in 0u64..n {
+        positions.push(TreePosition {})
+        idx_by_pid.insert(targets[i].0, i)
+    }
+    let nodes: Vec<(i32, i32)> = Vec.with_capacity(n)
+    let children_by_ppid: Map<i32, Vec<u64>> = Map.new()
+    for i in 0u64..n {
+        let (pid, previous_parent) = targets[i]
+        let parent = parents.lookup(pid) ?? previous_parent
+        let seen: Set<i32> = Set.new()
+        while parent > 1 && !idx_by_pid.contains(parent) && seen.insert(parent) {
+            if boundaries.contains(parent) {
+                parent = 0
+                break
+            }
+            let .Some(next) = parents.lookup(parent) else {
+                parent = previous_parent
+                break
+            }
+            parent = next
+        }
+        nodes.push((pid, parent))
+        std.Map.push_entry(mut children_by_ppid, parent, i)
+    }
+
+    let visited: Set<u64> = Set.new()
+    let queue: Vec<u64> = Vec.with_capacity(n)
+
+    for i in 0u64..n {
+        let (pid, ppid) = nodes[i]
+        if ppid <= 1 || ppid == pid || !idx_by_pid.contains(ppid) {
+            if visited.insert(i) {
+                queue.push(i)
+            }
+        }
+    }
+
+    loop {
+        let head: u64 = 0u64
+        while head < queue.len() {
+            let idx = queue[head]
+            head += 1u64
+            let pid = nodes[idx].0
+            let .Some(kids) = children_by_ppid.get_view(pid) else { continue }
+            let child_position = TreePosition { depth: positions[idx].depth + 1u32, parent_pid: pid }
+            for kidx in kids.view_of() {
+                if visited.insert(kidx) {
+                    positions[kidx] = child_position
+                    queue.push(kidx)
+                }
+            }
+        }
+        queue.clear()
+        let added_cycle = for i in 0u64..n {
+            if visited.contains(i) {
+                continue
+            }
+            let cur = i
+            let walk: Set<u64> = Set.new()
+            while walk.insert(cur) {
+                let .Some(pidx) = idx_by_pid.lookup(nodes[cur].1) else { break }
+                if visited.contains(pidx) {
+                    break
+                }
+                cur = pidx
+            }
+            if visited.insert(cur) {
+                queue.push(cur)
+                break true
+            }
+        } else {
+            false
+        }
+        if !added_cycle {
+            break
+        }
+    }
+
+    positions
+}
+
+pub fn refresh_confirmed_targets(
+    mut plan: ResolvedPlan,
+    selection: Option<Vec<u64>>,
+    requested_tree: bool,
+) -> TreeMode needs { Platform } {
+    let mode: TreeMode = if !requested_tree {
+        .Off
+    } else if selection.is_some() {
+        .Selected
+    } else {
+        .Expand
+    }
+    let snap = Platform.snapshot(false)
+    if Platform.is_interrupted() {
+        return mode
+    }
+    if snap.failed {
+        plan.snapshot_failed = true
+        plan.targets = []
+        return mode
+    }
+    let ctx = GuardrailCtx.from_procs(snap.procs)
+    let snap_by_pid = index_procs_by_pid(snap.procs)
+
+    let boundaries = if mode == .Selected { ctx.tree_boundaries(snap.procs) } else { Set.new() }
+    let fallback_ppid: Map<i32, i32> = Map.new()
+    for t in plan.targets {
+        fallback_ppid.insert(t.proc.pid, t.proc.ppid)
+        if mode == .Selected && !snap_by_pid.contains(t.proc.pid) && ctx.evaluate(t.proc, false) != .Allow {
+            let _ = boundaries.insert(t.proc.pid)
+        }
+    }
+    if selection is .Some(indices) {
+        let picked: Vec<KillTarget> = Vec.with_capacity(indices.len())
+        for idx in indices {
+            let t = plan.targets[idx].clone()
+            t.direct = true
+            picked.push(t)
+        }
+        plan.targets = picked
+    }
+
+    let live_refreshed: Vec<KillTarget> = Vec.with_capacity(plan.targets.len())
+    let missing_targets: Vec<KillTarget> = []
+    let deferred_exited: Vec<KillTarget> = []
+    let unverified_missing: Vec<KillTarget> = []
+    let original_keys: Set<ProcKey> = Set.new()
+    let reused_pids: Set<i32> = Set.new()
+    let protected_pids: Set<i32> = Set.new()
+    let direct_allowed: Set<i32> = Set.new()
+
+    for t in plan.targets {
+        let _ = original_keys.insert(t.proc.key())
+        if t.direct {
+            let _ = direct_allowed.insert(t.proc.pid)
+        }
+        let snap_idx = snap_by_pid.lookup(t.proc.pid)
+        let cur = match snap_idx {
+            .Some(idx) => snap.procs[idx],
+            .None => t.proc,
+        }
+        let liveness: ProcLiveness = if snap_idx.is_none() {
+            check_proc_liveness(t.proc.key())
+        } else if cur.start_token != t.proc.start_token {
+            let _ = reused_pids.insert(cur.pid)
+            .Exited
+        } else {
+            .Alive
+        }
+        match liveness {
+            .Interrupted => return mode,
+            .Alive => (),
+            .Exited => {
+                if t.direct {
+                    plan.pre_results.push(make_no_signal_result(t.proc, t.ports, .ExitedBeforeSignal, .None))
+                } else {
+                    deferred_exited.push(t.clone())
+                }
+                continue
+            },
+            .Unverified => {
+                let _ = protected_pids.insert(t.proc.pid)
+                unverified_missing.push(t.clone())
+                continue
+            },
+        }
+        match ctx.evaluate(cur, t.explicit_pid) {
+            .Allow => {
+                if snap_idx.is_none() {
+                    missing_targets.push(t.clone())
+                    continue
+                }
+                live_refreshed.push(KillTarget {
+                    proc: cur.clone(),
+                    ports: t.ports.clone(),
+                    tree: t.tree,
+                    explicit_pid: t.explicit_pid,
+                    direct: t.direct,
+                })
+            },
+            .Skip(reason) => {
+                let _ = protected_pids.insert(cur.pid)
+                push_skipped_dedup(mut plan.skipped, cur.pid, cur.name, reason)
+            },
+            .BlockHard(msg) => {
+                let _ = protected_pids.insert(cur.pid)
+                plan.pre_results.push(make_no_signal_result(cur, t.ports, .BlockedGuardrail, .Some(msg)))
+            },
+            .Zombie(ppid) => {
+                if t.direct {
+                    plan.pre_results.push(make_no_signal_result(
+                        cur,
+                        t.ports,
+                        .Zombie,
+                        .Some(format_zombie_error(cur.pid, ppid)),
+                    ))
+                } else {
+                    let z = t.clone()
+                    z.proc = cur.clone()
+                    deferred_exited.push(z)
+                }
+            },
+        }
+    }
+
+    let guard = SubtreeGuard.from_snapshot(
+        snap.procs,
+        move fallback_ppid,
+        reused_pids,
+        move protected_pids,
+        move direct_allowed,
+        mode == .Selected,
+    )
+    live_refreshed.retain { t => !guard.is_blocked(t.proc.pid, t.proc.ppid, t.direct) }
+    missing_targets.retain { t => !guard.is_blocked(t.proc.pid, t.proc.ppid, t.direct) }
+
+    for t in move deferred_exited {
+        if !guard.is_blocked(t.proc.pid, t.proc.ppid, false) {
+            plan.pre_results.push(make_no_signal_result(
+                t.proc,
+                t.ports,
+                .ExitedBeforeSignal,
+                .None,
+            ))
+        }
+    }
+
+    for t in move unverified_missing {
+        if !guard.is_blocked(t.proc.pid, t.proc.ppid, t.direct) {
+            let err = format_unverified_error(t.proc.pid, t.proc.name)
+            plan.pre_results.push(make_no_signal_result(
+                t.proc,
+                t.ports,
+                .BlockedGuardrail,
+                .Some(err),
+            ))
+        }
+    }
+
+    live_refreshed.append_move(move missing_targets)
+    if mode == .Expand && !live_refreshed.is_empty() {
+        let nodes = build_initial_tree_plan(live_refreshed, snap.procs, ctx, mut plan.skipped)
+        let new_pids = [n.proc.pid for n in nodes if !original_keys.contains(n.proc.key())]
+        if !new_pids.is_empty() && !Platform.is_interrupted() {
+            let fetched = fetch_ports_by_pid(new_pids)
+            for n in mut nodes {
+                if !original_keys.contains(n.proc.key()) {
+                    n.ports = format_proc_ports(n.proc.pid, fetched)
+                }
+            }
+        }
+        plan.targets = nodes
+    } else {
+        plan.targets = live_refreshed
+    }
+    if requested_tree && plan.targets.len() > 1u64 {
+        let parents = if mode == .Selected { guard.ppid_by_pid } else { Map.new() }
+        let pairs = [(t.proc.pid, t.tree.parent_pid) for t in plan.targets]
+        if mode == .Expand {
+            for t in plan.targets {
+                parents.insert(t.proc.pid, t.proc.ppid)
+            }
+        }
+        let positions = compute_tree_positions(pairs.view_of(), parents, boundaries)
+        for i in 0u64..plan.targets.len() {
+            plan.targets[i].tree = positions[i]
+        }
+    }
+    mode
+}
+
+priv fn collect_list_subtree_indices(
+    procs: Vec<ProcessInfo>,
+    children_by_ppid: Map<i32, Vec<u64>>,
+    root_indices: Vec<u64>,
+) -> Vec<u64> {
+    let visited: Set<i32> = Set.new()
+    let queue: Vec<u64> = Vec.with_capacity(root_indices.len())
+    for idx in root_indices {
+        if visited.insert(procs[idx].pid) {
+            queue.push(idx)
+        }
+    }
+    let head: u64 = 0u64
+    while head < queue.len() {
+        let cur_pid = procs[queue[head]].pid
+        head += 1u64
+        let .Some(kid_indices) = children_by_ppid.get_view(cur_pid) else { continue }
+        for kidx in kid_indices.view_of() {
+            if visited.insert(procs[kidx].pid) {
+                queue.push(kidx)
+            }
+        }
+    }
+    queue
+}
+
+priv fn sort_list_procs(mut procs: Vec<ProcessInfo>, ports_by_pid: Map<i32, Vec<u16>>) {
+    procs.sort_by_key { p =>
+        let rank = min_port_rank(p.pid, ports_by_pid)
+        (rank << 32u64) | std.num.max(p.pid, 0).to_u64()
+    }
+}
+
+pub fn resolve_list(opts: ListOpts) -> ListResolution needs { Platform } {
+    let has_targets = !opts.targets.is_empty()
+    let scan_all = !has_targets || opts.ports_only || targets_need_all_ports(opts.targets)
+    let Snapshot { procs, ports, inaccessible_count, failed } = Platform.snapshot(scan_all)
+    if failed {
+        return ListResolution {
+            processes: [],
+            ports_by_pid: Map.new(),
+            unmatched: [],
+            hidden_ports: [],
+            inaccessible_count: 0u32,
+            snapshot_failed: true,
+        }
+    }
+
+    let unmatched: Vec<str> = []
+    let hidden_ports: Vec<HiddenPortJson> = []
+    let has_snap_ports = ports.is_some()
+    let raw_ports: Vec<PortBinding> = ports ?? []
+    let snap_ports: [PortBinding] = raw_ports.view_of()
+    let initial_ports_by_pid = group_ports_by_pid(snap_ports)
+
+    let selected: Vec<ProcessInfo> = if !has_targets {
+        for b in snap_ports {
+            if b.pid == 0 {
+                push_hidden_port_dedup(mut hidden_ports, b.local_port, b.owner_uid)
+            }
+        }
+        if opts.ports_only {
+            procs.retain { p => initial_ports_by_pid.contains(p.pid) }
+        }
+        procs
+    } else {
+        let picked: Vec<ProcessInfo> = []
+        let self_pid = Platform.self_pid()
+        let children_by_ppid: Map<i32, Vec<u64>> = if opts.tree { build_children_by_ppid(procs) } else { Map.new() }
+        let seen_keys: Set<ProcKey> = Set.new()
+        for spec in opts.targets {
+            let (idxs, saw_hidden) = match_target_indices(
+                spec,
+                procs,
+                snap_ports,
+                self_pid,
+                mut hidden_ports,
+            )
+            if idxs.is_empty() {
+                if !saw_hidden {
+                    unmatched.push(spec.raw.clone())
+                }
+                continue
+            }
+            let spec_idxs: Vec<u64> = if opts.tree {
+                collect_list_subtree_indices(procs, children_by_ppid, idxs)
+            } else {
+                idxs
+            }
+
+            let kept_any_for_spec = false
+            for idx in spec_idxs {
+                let proc = procs[idx]
+                if opts.ports_only && !initial_ports_by_pid.contains(proc.pid) {
+                    continue
+                }
+                kept_any_for_spec = true
+                if seen_keys.insert(proc.key()) {
+                    picked.push(proc.clone())
+                }
+            }
+            if !kept_any_for_spec && !saw_hidden {
+                unmatched.push(spec.raw.clone())
+            }
+        }
+        picked
+    }
+
+    let ports_by_pid = if has_snap_ports {
+        initial_ports_by_pid
+    } else if !Platform.is_interrupted() {
+        fetch_ports_by_pid([p.pid for p in selected])
     } else {
         Map.new()
     }
 
-    selected.sort_by(|a: ProcessInfo, b: ProcessInfo| -> std.Ordering {
-        let pa = min_listening_port(a.pid, ports_by_pid)
-        let pb = min_listening_port(b.pid, ports_by_pid)
-        match pa {
-            .Some(va) => match pb {
-                .Some(vb) => {
-                    let c = va.cmp(vb)
-                    if c == std.Ordering.Equal { a.pid.cmp(b.pid) } else { c }
-                },
-                .None => std.Ordering.Less,
-            },
-            .None => match pb {
-                .Some(_) => std.Ordering.Greater,
-                .None => a.pid.cmp(b.pid),
-            },
-        }
-    })
-
-    let present: Set<i32> = Set.new()
-    for p in selected {
-        let _ = present.insert(p.pid)
-    }
-    for p in selected {
-        if p.ppid <= 1 || !present.contains(p.ppid) {
-            root_pids.push(p.pid)
-        }
-    }
+    sort_list_procs(mut selected, ports_by_pid)
 
     ListResolution {
         processes: selected,
         ports_by_pid: ports_by_pid,
         unmatched: unmatched,
         hidden_ports: hidden_ports,
-        inaccessible_count: snap.inaccessible_count,
-        root_pids: root_pids,
+        inaccessible_count: inaccessible_count,
+        snapshot_failed: false,
     }
 }
