@@ -164,6 +164,19 @@ pub struct PortBinding {
     pub local_port: u16
 }
 
+@derive(Copy, std.Eq, std.Show)
+pub enum SnapshotMode {
+    Processes,
+    PidDetails(i32),
+    CommandDetails,
+    WithPorts,
+    ListenerDetails,
+}
+
+pub fn SnapshotMode.includes_ports(mode: SnapshotMode) -> bool {
+    mode is .WithPorts | .ListenerDetails
+}
+
 pub struct Snapshot {
     pub procs: Vec<ProcessInfo>
     pub ports: Option<Vec<PortBinding>>

@@ -3,6 +3,7 @@
 #include <libproc.h>
 #include <limits.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -165,7 +166,7 @@ static int fetch_one_kinfo_proc(pid_t pid, struct kinfo_proc *out) {
     return len == sizeof(*out) ? 1 : -1;
 }
 
-static char *read_name(pid_t pid, const struct kinfo_proc *kp, size_t *out_len) {
+static char *read_name(pid_t pid, const struct kinfo_proc *kp, uint64_t *out_len) {
     char pathbuf[PROC_PIDPATHINFO_MAXSIZE];
     int plen = proc_pidpath(pid, pathbuf, sizeof(pathbuf));
     if (plen > 0) {
@@ -205,11 +206,10 @@ static size_t query_argmax(void) {
     return 262144u;
 }
 
-static int read_optional_cmdline(pid_t pid, uid_t target_euid, uid_t self_euid, int is_lp64,
-                                 size_t max_cap, char **scratch, size_t *scratch_cap,
-                                 char **out_cmd, size_t *out_len, int *out_denied) {
-    *out_cmd = NULL;
-    *out_len = 0;
+static int read_optional_cmdline(const struct kinfo_proc *kp, uid_t self_euid, size_t max_cap,
+                                 char **scratch, size_t *scratch_cap, ProcEntry *entry,
+                                 int *out_denied) {
+    pid_t pid = kp->kp_proc.p_pid;
     int mib[3] = {CTL_KERN, KERN_PROCARGS2, pid};
     if (*scratch_cap == 0) {
         size_t init_cap = max_cap < 65536u ? max_cap : 65536u;
@@ -242,16 +242,21 @@ static int read_optional_cmdline(pid_t pid, uid_t target_euid, uid_t self_euid, 
         if (errno == EPERM || errno == EACCES) {
             *out_denied = 1;
         } else if (errno == EINVAL) {
+            uid_t target_euid = kp->kp_eproc.e_ucred.cr_uid;
+            int foreign_non_root = (self_euid != 0 && target_euid != self_euid);
+            if (foreign_non_root && getpgid(pid) >= 0) {
+                *out_denied = 1;
+                return 1;
+            }
             errno = 0;
             int krc = kill(pid, 0);
-            if ((krc == -1 && errno == EPERM) ||
-                (krc == 0 && self_euid != 0 && target_euid != self_euid)) {
+            if ((krc == -1 && errno == EPERM) || (krc == 0 && foreign_non_root)) {
                 *out_denied = 1;
             }
         }
         return 1;
     }
-    if (size < sizeof(int32_t) || size >= *scratch_cap) {
+    if (!entry || size < sizeof(int32_t) || size >= *scratch_cap) {
         return 1;
     }
     int32_t argc = 0;
@@ -265,7 +270,7 @@ static int read_optional_cmdline(pid_t pid, uid_t target_euid, uid_t self_euid, 
     if (exec_len >= payload_len) {
         return 1;
     }
-    size_t ptr_size = is_lp64 ? 8u : 4u;
+    size_t ptr_size = (kp->kp_proc.p_flag & P_LP64) != 0 ? 8u : 4u;
     size_t argv0_off = (exec_len + 1u + (ptr_size - 1u)) & ~(ptr_size - 1u);
     if (argv0_off > payload_len) {
         return 1;
@@ -298,12 +303,11 @@ static int read_optional_cmdline(pid_t pid, uid_t target_euid, uid_t self_euid, 
     if (len == 0) {
         return 1;
     }
-    char *out = dup_bytes(payload + argv0_off, len);
-    if (!out) {
+    entry->cmd = dup_bytes(payload + argv0_off, len);
+    if (!entry->cmd) {
         return 0;
     }
-    *out_cmd = out;
-    *out_len = len;
+    entry->meta.cmd_len = len;
     return 1;
 }
 
@@ -415,7 +419,8 @@ static uint32_t map_bsd_state(uint32_t p_stat) {
     return GARROTE_PROC_OTHER;
 }
 
-uint64_t garrote_macos_snapshot(int32_t scan_all_ports) {
+uint64_t garrote_macos_snapshot(bool scan_ports, bool listeners_only, bool commands_only,
+                                int32_t detail_pid) {
     MacSnapshot *snap = (MacSnapshot *)calloc(1, sizeof(MacSnapshot));
     if (!snap) {
         return 0;
@@ -448,52 +453,49 @@ uint64_t garrote_macos_snapshot(int32_t scan_all_ports) {
         if (pid <= 0) {
             continue;
         }
-        uid_t euid = kp->kp_eproc.e_ucred.cr_uid;
-        uint32_t uid = (uint32_t)euid;
-        int is_zombie = (kp->kp_proc.p_stat == SZOMB);
-        uint64_t rss = 0;
-        if (!is_zombie) {
-            struct proc_taskinfo ti;
-            if (proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &ti, (int)sizeof(ti)) == (int)sizeof(ti)) {
-                rss = ti.pti_resident_size;
-            }
-        }
-
-        size_t name_len = 0;
-        char *name = read_name(pid, kp, &name_len);
-        if (!name) {
-            goto fail;
-        }
-        char *cmd = NULL;
-        size_t cmd_len = 0;
-        int cmd_denied = 0;
-        if (!is_zombie &&
-            !read_optional_cmdline(pid, euid, self_euid, (kp->kp_proc.p_flag & P_LP64) != 0,
-                                   arg_max_cap, &arg_scratch, &arg_cap, &cmd, &cmd_len,
-                                   scan_all_ports ? NULL : &cmd_denied)) {
-            free(name);
-            goto fail;
-        }
-
         ProcEntry *entry = &snap->procs[snap->proc_len++];
         entry->meta.pid = (int32_t)pid;
         entry->meta.ppid = (int32_t)kp->kp_eproc.e_ppid;
-        entry->meta.uid = uid;
+        entry->meta.uid = (uint32_t)kp->kp_eproc.e_ucred.cr_uid;
         entry->meta.state = map_bsd_state((uint32_t)kp->kp_proc.p_stat);
         entry->meta.start_token = kinfo_start_token(kp);
-        entry->meta.rss_bytes = rss;
         entry->meta.sig_ign_mask = (uint64_t)(uint32_t)kp->kp_proc.p_sigignore;
-        entry->meta.name_len = (uint64_t)name_len;
-        entry->meta.cmd_len = (uint64_t)cmd_len;
-        entry->name = name;
-        entry->cmd = cmd;
 
-        if (scan_all_ports && !is_zombie) {
-            if (!scan_pid_ports(snap, pid, uid, &fd_buf, &fd_cap)) {
+        bool is_zombie = entry->meta.state == GARROTE_PROC_ZOMBIE;
+        size_t ports_before = snap->port_len;
+        if (scan_ports && !is_zombie &&
+            !scan_pid_ports(snap, pid, entry->meta.uid, &fd_buf, &fd_cap)) {
+            goto fail;
+        }
+        if (listeners_only && snap->port_len == ports_before) {
+            continue;
+        }
+
+        bool details = detail_pid == 0 || detail_pid == pid;
+        int cmd_denied = 0;
+        if (!is_zombie &&
+            !read_optional_cmdline(kp, self_euid, arg_max_cap, &arg_scratch, &arg_cap,
+                                   details ? entry : NULL, scan_ports ? NULL : &cmd_denied)) {
+            goto fail;
+        }
+        if (cmd_denied) {
+            snap->inaccessible_count++;
+        }
+        if (commands_only && !entry->cmd) {
+            continue;
+        }
+
+        if (details && !is_zombie) {
+            struct proc_taskinfo ti;
+            if (proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &ti, (int)sizeof(ti)) == (int)sizeof(ti)) {
+                entry->meta.rss_bytes = ti.pti_resident_size;
+            }
+        }
+        if (details) {
+            entry->name = read_name(pid, kp, &entry->meta.name_len);
+            if (!entry->name) {
                 goto fail;
             }
-        } else if (cmd_denied) {
-            snap->inaccessible_count++;
         }
     }
 

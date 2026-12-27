@@ -31,7 +31,7 @@ priv struct MacPortC {
 }
 
 pub extern service MacosProcFfi {
-    @target(os: "macos") fn garrote_macos_snapshot(scan_all_ports: i32) -> u64 = "garrote_macos_snapshot";
+    @target(os: "macos") fn garrote_macos_snapshot(scan_ports: bool, listeners_only: bool, commands_only: bool, detail_pid: i32) -> u64 = "garrote_macos_snapshot";
     @target(os: "macos") fn garrote_macos_ports_for_pids(pids: [i32]) -> u64 = "garrote_macos_ports_for_pids";
     @target(os: "macos") fn garrote_macos_proc_count(handle: u64) -> u64 = "garrote_macos_proc_count";
     @target(os: "macos") fn garrote_macos_proc_at(handle: u64, idx: u64, mut out: MacProcC) -> i32 = "garrote_macos_proc_at";
@@ -96,10 +96,16 @@ priv fn read_mac_proc_field(
     ""
 }
 
-pub fn macos_snapshot(scan_all_ports: bool) -> Snapshot needs { MacosProcFfi } {
+pub fn macos_snapshot(mode: SnapshotMode) -> Snapshot needs { MacosProcFfi } {
     if std.os.target() is .MacOs {
-        let scan_flag: i32 = if scan_all_ports { 1 } else { 0 }
-        let handle = MacosProcFfi.garrote_macos_snapshot(scan_flag)
+        let scan_ports = mode.includes_ports()
+        let detail_pid = if mode is .PidDetails(pid) { pid } else { 0 }
+        let handle = MacosProcFfi.garrote_macos_snapshot(
+            scan_ports,
+            mode is .ListenerDetails,
+            mode is .CommandDetails,
+            detail_pid,
+        )
         if handle == 0u64 {
             return Snapshot.failed()
         }
@@ -127,7 +133,7 @@ pub fn macos_snapshot(scan_all_ports: bool) -> Snapshot needs { MacosProcFfi } {
                 sig_ign_mask: meta.sig_ign_mask,
             })
         }
-        let ports: Option<Vec<PortBinding>> = if scan_all_ports {
+        let ports: Option<Vec<PortBinding>> = if scan_ports {
             .Some(read_mac_ports(handle))
         } else {
             .None

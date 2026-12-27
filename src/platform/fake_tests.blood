@@ -225,13 +225,13 @@ pub layer Platform.Fake: Platform, FakePlatformControl {
         }
     }
 
-    fn snapshot(scan_all_ports: bool) -> Snapshot {
+    fn snapshot(mode: SnapshotMode) -> Snapshot {
         state.with { mut st =>
             fake_apply_due_events(mut st)
             if st.fail_snapshot_at_ms is .Some(fail_ms) && st.now_ms >= fail_ms {
                 return Snapshot.failed()
             }
-            let ports: Option<Vec<PortBinding>> = if scan_all_ports {
+            let ports: Option<Vec<PortBinding>> = if mode.includes_ports() {
                 .Some(st.ports.clone())
             } else {
                 .None

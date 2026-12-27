@@ -6,7 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
+  bindDualStackEphemeral,
   canBindDualStack,
+  closeServers,
   getErrorCode,
   isExecutableFile,
   isNonEmptyFile,
@@ -610,10 +612,31 @@ describe('garrote live E2E', () => {
       `garrote_e2e_tree_${process.pid}`
     );
 
-    const res = runGarrote('--tree', '--timeout', '400ms', String(proc.pid));
+    const res = runGarrote('--tree', '--json', '--timeout', '400ms', String(proc.pid));
     expect(res.exitCode).toBe(EXIT_OK);
+    const { results } = parseKillReport(res.stdout);
+    for (const pid of [c1, c2]) {
+      expect(results.find(r => r.pid === pid)?.name).toBeTruthy();
+    }
     await waitExit(proc);
     expect(await waitUntil(() => !isAlive(c1) && !isAlive(c2), 2000, 50)).toBe(true);
+  });
+
+  test('list --tree keeps non-listening child details for PID and port targets', async () => {
+    const child = await spawnReadyHelper('--sleep-ready', 'tree-child.ready');
+    const { port, servers } = await bindDualStackEphemeral();
+    try {
+      for (const target of [`pid:${process.pid}`, `:${port}`]) {
+        const result = runGarrote('list', '--tree', '--json', target);
+        expect(result.exitCode).toBe(EXIT_OK);
+        const { processes } = parseListReport(result.stdout);
+        const row = processes.find(p => p.pid === child.pid);
+        expect(row?.name).toBeTruthy();
+        expect(row?.cmdline).toContain('tree-child.ready');
+      }
+    } finally {
+      await closeServers(servers);
+    }
   });
 
   test('port lookup and dry run identify the listener, stopping it releases both address families', async () => {
@@ -634,12 +657,28 @@ describe('garrote live E2E', () => {
     const dpCheck = parseListReport(rpCheck.stdout);
     expect(dpCheck.hidden_ports).toEqual([]);
     expect(dpCheck.processes.map(pr => pr.pid)).toEqual([proc.pid]);
+    expect(dpCheck.processes[0]?.cmdline).toContain(portFile);
 
-    const rByPid = runGarrote('list', '--json', `pid:${proc.pid}`);
-    expect(rByPid.exitCode).toBe(EXIT_OK);
-    const dByPid = parseListReport(rByPid.stdout);
-    expect(dByPid.processes).toHaveLength(1);
-    expect(dByPid.processes[0]?.ports).toContain(`tcp:${port}`);
+    for (const target of [`pid:${proc.pid}`, `cmd:${portFile}`]) {
+      const result = runGarrote('list', '--json', target);
+      expect(result.exitCode).toBe(EXIT_OK);
+      const rows = parseListReport(result.stdout).processes;
+      expect(rows.map(p => p.pid)).toEqual([proc.pid]);
+      expect(rows[0]?.name).toBeTruthy();
+      expect(rows[0]?.rss_bytes).toBeGreaterThan(0);
+      expect(rows[0]?.ports).toContain(`tcp:${port}`);
+      expect(rows[0]?.cmdline).toContain(portFile);
+    }
+
+    const mixed = runGarrote('list', '--json', `:${port}`, `pid:${process.pid}`);
+    expect(mixed.exitCode).toBe(EXIT_OK);
+    const { processes } = parseListReport(mixed.stdout);
+    expect(processes.find(pr => pr.pid === proc.pid)?.cmdline).toContain(portFile);
+    expect(processes.find(pr => pr.pid === process.pid)?.cmdline).toBeTruthy();
+
+    const confirmation = runGarrote('-q', '-i', `pid:${proc.pid}`);
+    expect(confirmation.exitCode).toBe(EXIT_NEEDS_CONFIRMATION);
+    expect(confirmation.stderr).toContain(`tcp:${port}`);
 
     const rDry = runGarrote('--dry-run', '--json', `:${port}`);
     expect(rDry.exitCode).toBe(EXIT_OK);

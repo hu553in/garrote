@@ -276,7 +276,7 @@ priv fn revalidate_wave_targets(
     mut skipped: Vec<SkippedJson>,
 ) -> SubtreeGuard needs { Platform } fails { Interrupted } {
     let expand_descendants = tree == .Expand
-    let snap = Platform.snapshot(false)
+    let snap = Platform.snapshot(.Processes)
     check_interrupted()?
     let now = Platform.now_ms()
     if snap.failed {

@@ -10,7 +10,7 @@ pub enum TtyLine {
 }
 
 pub service Platform {
-    fn snapshot(scan_all_ports: bool) -> Snapshot;
+    fn snapshot(mode: SnapshotMode) -> Snapshot;
     fn ports_for_pids(pids: [i32]) -> Vec<PortBinding>;
     fn get_start_token(pid: i32) -> StartTokenLookup;
     fn send_signal(pid: i32, sig: i32) -> SignalOutcome;
@@ -234,10 +234,10 @@ pub layer Platform.Live: Platform needs {
     defer close_signal_watcher(move watcher)
     let interrupted: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
 
-    fn snapshot(scan_all_ports: bool) -> Snapshot {
+    fn snapshot(mode: SnapshotMode) -> Snapshot {
         let snap = match std.os.target() {
-            .MacOs => macos_snapshot(scan_all_ports),
-            .Linux => linux_snapshot(scan_all_ports),
+            .MacOs => macos_snapshot(mode),
+            .Linux => linux_snapshot(mode.includes_ports()),
             _ => Snapshot.empty(),
         }
         let pid = std.os.current_pid().to_i32()

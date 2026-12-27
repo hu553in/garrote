@@ -15,8 +15,28 @@ priv struct MatchedEntry {
     explicit_pid: bool
 }
 
-priv fn targets_need_all_ports(targets: Vec<TargetSpec>) -> bool {
-    targets.any { spec => spec.target is .Port(_) }
+priv fn snapshot_mode_for_query(targets: Vec<TargetSpec>, tree: bool, ports_only: bool) -> SnapshotMode {
+    if targets.is_empty() {
+        return if ports_only { .ListenerDetails } else { .WithPorts }
+    }
+    if !tree && !ports_only && targets.len() == 1u64 && targets[0u64].target is .Pid(pid) {
+        return .PidDetails(pid)
+    }
+    if !tree && targets.all({ spec => spec.target is .Port(_) }) {
+        return .ListenerDetails
+    }
+    if !tree && !ports_only && targets.all({ spec => match spec.target {
+        .Cmd(needle) => !needle.is_empty(),
+        .Regex(_) => true,
+        _ => false,
+    } }) {
+        return .CommandDetails
+    }
+    if ports_only || targets.any({ spec => spec.target is .Port(_) }) {
+        .WithPorts
+    } else {
+        .Processes
+    }
 }
 
 pub fn format_proc_ports(pid: i32, ports_by_pid: Map<i32, Vec<u16>>) -> Vec<str> {
@@ -409,8 +429,7 @@ pub fn collect_guarded_descendants(
 }
 
 pub fn resolve_kill_plan(opts: KillOpts) -> ResolvedPlan needs { Platform } {
-    let scan_all = targets_need_all_ports(opts.targets)
-    let snap = Platform.snapshot(scan_all)
+    let snap = Platform.snapshot(snapshot_mode_for_query(opts.targets, opts.tree, false))
     if snap.failed {
         return ResolvedPlan {
             targets: [],
@@ -500,7 +519,15 @@ pub fn resolve_kill_plan(opts: KillOpts) -> ResolvedPlan needs { Platform } {
         root_targets
     }
 
-    if !targets.is_empty() || !pre_results.is_empty() {
+    let needs_confirmation = if opts.yes || opts.dry_run {
+        false
+    } else if opts.interactive && !targets.is_empty() {
+        true
+    } else {
+        any_target_ambiguous
+    }
+
+    if (!opts.quiet || needs_confirmation) && (!targets.is_empty() || !pre_results.is_empty()) {
         let ports_by_pid = if snap.ports.is_some() {
             group_ports_by_pid(snap_ports)
         } else if Platform.is_interrupted() {
@@ -520,14 +547,6 @@ pub fn resolve_kill_plan(opts: KillOpts) -> ResolvedPlan needs { Platform } {
         for r in mut pre_results {
             r.ports = format_proc_ports(r.pid, ports_by_pid)
         }
-    }
-
-    let needs_confirmation = if opts.yes || opts.dry_run {
-        false
-    } else if opts.interactive && !targets.is_empty() {
-        true
-    } else {
-        any_target_ambiguous
     }
 
     ResolvedPlan {
@@ -643,7 +662,7 @@ pub fn refresh_confirmed_targets(
     } else {
         .Expand
     }
-    let snap = Platform.snapshot(false)
+    let snap = Platform.snapshot(.Processes)
     if Platform.is_interrupted() {
         return mode
     }
@@ -857,8 +876,9 @@ priv fn sort_list_procs(mut procs: Vec<ProcessInfo>, ports_by_pid: Map<i32, Vec<
 
 pub fn resolve_list(opts: ListOpts) -> ListResolution needs { Platform } {
     let has_targets = !opts.targets.is_empty()
-    let scan_all = !has_targets || opts.ports_only || targets_need_all_ports(opts.targets)
-    let Snapshot { procs, ports, inaccessible_count, failed } = Platform.snapshot(scan_all)
+    let Snapshot { procs, ports, inaccessible_count, failed } = Platform.snapshot(
+        snapshot_mode_for_query(opts.targets, opts.tree, opts.ports_only),
+    )
     if failed {
         return ListResolution {
             processes: [],
