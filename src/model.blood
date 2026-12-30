@@ -295,6 +295,7 @@ pub struct KillTarget {
 
 pub struct ResolvedPlan {
     pub targets: Vec<KillTarget>
+    priv port_only_matches: Map<ProcKey, Vec<u16>> = Map.new()
     pub skipped: Vec<SkippedJson>
     pub pre_results: Vec<KillResultJson>
     pub unmatched: Vec<str>

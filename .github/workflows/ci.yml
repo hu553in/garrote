@@ -57,6 +57,9 @@ jobs:
           - runner: ubuntu-latest
             os: linux
             arch: x64
+          - runner: ubuntu-24.04-arm
+            os: linux
+            arch: arm64
     steps:
       - uses: actions/checkout@v7
         with:
@@ -64,13 +67,13 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: site/package.json
-      - name: Ensure Clang, lld, and cppcheck on Linux
+      - name: Install Clang, compiler-rt, lld, and cppcheck on Linux
         if: matrix.os == 'linux'
         run: |
-          if ! command -v clang >/dev/null || ! command -v ld.lld >/dev/null || ! command -v cppcheck >/dev/null; then
-            sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld cppcheck
-          fi
-          clang --version
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libclang-rt-dev lld cppcheck
+          echo "BLOOD_CC=/usr/bin/clang" >> "$GITHUB_ENV"
+          /usr/bin/clang --version
           ld.lld --version
           cppcheck --version
       - name: Ensure cppcheck on macOS
@@ -139,16 +142,18 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env: &release-assets
+      VERSION: ${{ github.ref_name }}
+      MAC_TAR: garrote-${{ github.ref_name }}-macos-arm64.tar.gz
+      LINUX_X64_TAR: garrote-${{ github.ref_name }}-linux-x64.tar.gz
+      LINUX_ARM64_TAR: garrote-${{ github.ref_name }}-linux-arm64.tar.gz
     steps:
       - name: Check existing published release
         id: existing-release
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          VERSION: ${{ github.ref_name }}
         run: |
-          MAC_TAR="garrote-${VERSION}-macos-arm64.tar.gz"
-          LIN_TAR="garrote-${VERSION}-linux-x64.tar.gz"
           ENC_VERSION="$(jq -rn --arg v "$VERSION" '$v | @uri')"
           BODY="$(mktemp)"
           trap 'rm -f "$BODY"' EXIT
@@ -166,9 +171,11 @@ jobs:
             cat "$BODY" >&2
             exit 1
           fi
-          if jq -e --arg mac "$MAC_TAR" --arg lin "$LIN_TAR" \
-            '.draft == false and ([(.assets // [])[] | select(.state == "uploaded" and (.size // 0) > 0) | .name] | index($mac) != null and index($lin) != null and index("SHA256SUMS.txt") != null)' \
-            "$BODY" >/dev/null
+          if jq -e '
+            [$ENV.MAC_TAR, $ENV.LINUX_X64_TAR, $ENV.LINUX_ARM64_TAR, "SHA256SUMS.txt"] as $required |
+            [(.assets // [])[] | select(.state == "uploaded" and (.size // 0) > 0) | .name] as $uploaded |
+            .draft == false and ($required - $uploaded == [])
+          ' "$BODY" >/dev/null
           then
             echo "published=true" >> "$GITHUB_OUTPUT"
           else
@@ -195,15 +202,12 @@ jobs:
           skip-decompress: true
       - name: Generate SHA256SUMS.txt
         if: steps.existing-release.outputs.published != 'true'
-        env:
-          VERSION: ${{ github.ref_name }}
         run: |
           cd dist
-          MAC_TAR="garrote-${VERSION}-macos-arm64.tar.gz"
-          LIN_TAR="garrote-${VERSION}-linux-x64.tar.gz"
-          test -f "$MAC_TAR"
-          test -f "$LIN_TAR"
-          sha256sum "$MAC_TAR" "$LIN_TAR" > SHA256SUMS.txt
+          test -s "$MAC_TAR"
+          test -s "$LINUX_X64_TAR"
+          test -s "$LINUX_ARM64_TAR"
+          sha256sum "$MAC_TAR" "$LINUX_X64_TAR" "$LINUX_ARM64_TAR" > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v3
         if: steps.existing-release.outputs.published != 'true'
@@ -212,7 +216,9 @@ jobs:
           fail_on_unmatched_files: true
           make_latest: legacy
           files: |
-            dist/garrote-*.tar.gz
+            dist/${{ env.MAC_TAR }}
+            dist/${{ env.LINUX_X64_TAR }}
+            dist/${{ env.LINUX_ARM64_TAR }}
             dist/SHA256SUMS.txt
 
   homebrew:
@@ -221,6 +227,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env: *release-assets
     steps:
       - name: Prepare Homebrew formula for the latest release
         id: prepare
@@ -228,7 +235,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          VERSION: ${{ github.ref_name }}
         run: |
           LATEST_TAG="$(gh api "repos/$REPO/releases/latest" | jq -er '.tag_name')"
           if [ "$LATEST_TAG" != "$VERSION" ]; then
@@ -241,12 +247,18 @@ jobs:
           gh release download "$VERSION" --repo "$REPO" -p SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-          MAC_TAR="garrote-${VERSION}-macos-arm64.tar.gz"
-          LIN_TAR="garrote-${VERSION}-linux-x64.tar.gz"
-          MAC_SHA="$(awk -v f="$MAC_TAR" '$2 == f { print $1 }' SHA256SUMS.txt)"
-          LIN_SHA="$(awk -v f="$LIN_TAR" '$2 == f { print $1 }' SHA256SUMS.txt)"
-          test -n "$MAC_SHA"
-          test -n "$LIN_SHA"
+          checksum() {
+            local sha
+            sha="$(awk -v file="$1" '$2 == file { print $1 }' SHA256SUMS.txt)"
+            if [[ ! "$sha" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "Missing or invalid checksum for $1" >&2
+              return 1
+            fi
+            echo "$sha"
+          }
+          MAC_SHA="$(checksum "$MAC_TAR")"
+          LINUX_X64_SHA="$(checksum "$LINUX_X64_TAR")"
+          LINUX_ARM64_SHA="$(checksum "$LINUX_ARM64_TAR")"
 
           cat > garrote.rb <<EOF
           class Garrote < Formula
@@ -254,11 +266,17 @@ jobs:
             homepage "https://garrote.hu553in.dev"
             url on_system_conditional(
               macos: "https://github.com/${REPO}/releases/download/${VERSION}/${MAC_TAR}",
-              linux: "https://github.com/${REPO}/releases/download/${VERSION}/${LIN_TAR}",
+              linux: on_arch_conditional(
+                arm:   "https://github.com/${REPO}/releases/download/${VERSION}/${LINUX_ARM64_TAR}",
+                intel: "https://github.com/${REPO}/releases/download/${VERSION}/${LINUX_X64_TAR}",
+              ),
             )
             sha256 on_system_conditional(
               macos: "${MAC_SHA}",
-              linux: "${LIN_SHA}",
+              linux: on_arch_conditional(
+                arm:   "${LINUX_ARM64_SHA}",
+                intel: "${LINUX_X64_SHA}",
+              ),
             )
             license "MIT"
 
@@ -269,10 +287,6 @@ jobs:
             on_macos do
               depends_on arch: :arm64
               depends_on macos: :sequoia
-            end
-
-            on_linux do
-              depends_on arch: :x86_64
             end
 
             def install

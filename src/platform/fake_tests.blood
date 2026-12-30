@@ -19,6 +19,7 @@ pub enum FakeSignalRule {
 pub enum TimedEvent {
     Spawn(ProcessInfo),
     Exit(i32),
+    SetPorts(Vec<PortBinding>),
     Exec { pid: i32, name: str, cmdline: str },
     Reparent { pid: i32, ppid: i32 },
     SetState { pid: i32, state: ProcState },
@@ -80,6 +81,7 @@ priv fn fake_apply_due_events(mut st: FakeState) {
         match ev.event {
             .Spawn(proc) => st.procs.push(proc.clone()),
             .Exit(pid) => fake_remove_proc(mut st, pid),
+            .SetPorts(ports) => st.ports = ports.clone(),
             .Exec { pid, name, cmdline } => {
                 for p in mut st.procs {
                     if p.pid == pid {

@@ -450,12 +450,14 @@ pub fn resolve_kill_plan(opts: KillOpts) -> ResolvedPlan needs { Platform } {
 
     let matched: Vec<MatchedEntry> = []
     let pos_by_key: Map<ProcKey, u64> = Map.new()
+    let port_only_matches: Map<ProcKey, Vec<u16>> = Map.new()
     let ambiguous_target_keys: Vec<Vec<ProcKey>> = []
     let unmatched: Vec<str> = []
     let hidden_ports: Vec<HiddenPortJson> = []
 
     let self_pid = Platform.self_pid()
     let need_ambiguity_check = !opts.yes && !opts.dry_run && !opts.interactive
+    let track_ports = opts.interactive || (need_ambiguity_check && opts.targets.len() > 1u64)
     for spec in opts.targets {
         let is_explicit_pid = spec.target is .Pid(_)
         let is_port_target = spec.target is .Port(_)
@@ -478,8 +480,18 @@ pub fn resolve_kill_plan(opts: KillOpts) -> ResolvedPlan needs { Platform } {
                 .None => {
                     pos_by_key.insert(key, matched.len())
                     matched.push(MatchedEntry { idx: idx, explicit_pid: is_explicit_pid })
+                    if track_ports && spec.target is .Port(port) {
+                        port_only_matches.insert(key, [port])
+                    }
                 },
                 .Some(pos) => {
+                    if spec.target is .Port(port) {
+                        if port_only_matches.get_view(key) is .Some(ports) && !ports.contains(port) {
+                            std.Map.push_entry(mut port_only_matches, key, port)
+                        }
+                    } else {
+                        let _ = port_only_matches.remove(key)
+                    }
                     if is_explicit_pid {
                         matched[pos].explicit_pid = true
                     }
@@ -551,6 +563,7 @@ pub fn resolve_kill_plan(opts: KillOpts) -> ResolvedPlan needs { Platform } {
 
     ResolvedPlan {
         targets: targets,
+        port_only_matches: port_only_matches,
         skipped: skipped,
         pre_results: pre_results,
         unmatched: unmatched,
@@ -650,10 +663,23 @@ pub fn compute_tree_positions(
     positions
 }
 
+priv fn fill_new_tree_ports(previous: Vec<KillTarget>, mut expanded: Vec<KillTarget>) needs { Platform } {
+    let original_keys: Set<ProcKey> = Set.with_capacity(previous.len())
+    for t in previous {
+        let _ = original_keys.insert(t.proc.key())
+    }
+    let added = [i for i in 0u64..expanded.len() if !original_keys.contains(expanded[i].proc.key())]
+    let ports = fetch_ports_by_pid([expanded[i].proc.pid for i in added])
+    for i in added {
+        expanded[i].ports = format_proc_ports(expanded[i].proc.pid, ports)
+    }
+}
+
 pub fn refresh_confirmed_targets(
     mut plan: ResolvedPlan,
     selection: Option<Vec<u64>>,
     requested_tree: bool,
+    mut port_refusals: Map<ProcKey, KillResultJson>,
 ) -> TreeMode needs { Platform } {
     let mode: TreeMode = if !requested_tree {
         .Off
@@ -662,7 +688,11 @@ pub fn refresh_confirmed_targets(
     } else {
         .Expand
     }
-    let snap = Platform.snapshot(.Processes)
+    let check_ports = !plan.port_only_matches.is_empty() && match selection {
+        .Some(indices) => indices.any { i => plan.port_only_matches.contains(plan.targets[i].proc.key()) },
+        .None => plan.targets.any { t => plan.port_only_matches.contains(t.proc.key()) },
+    }
+    let snap = Platform.snapshot(if check_ports { .WithPorts } else { .Processes })
     if Platform.is_interrupted() {
         return mode
     }
@@ -673,6 +703,10 @@ pub fn refresh_confirmed_targets(
     }
     let ctx = GuardrailCtx.from_procs(snap.procs)
     let snap_by_pid = index_procs_by_pid(snap.procs)
+    let live_ports = match snap.ports {
+        .Some(ports) => group_ports_by_pid(ports.view_of()),
+        .None => Map.new(),
+    }
 
     let boundaries = if mode == .Selected { ctx.tree_boundaries(snap.procs) } else { Set.new() }
     let fallback_ppid: Map<i32, i32> = Map.new()
@@ -696,15 +730,20 @@ pub fn refresh_confirmed_targets(
     let missing_targets: Vec<KillTarget> = []
     let deferred_exited: Vec<KillTarget> = []
     let unverified_missing: Vec<KillTarget> = []
-    let original_keys: Set<ProcKey> = Set.new()
     let reused_pids: Set<i32> = Set.new()
     let protected_pids: Set<i32> = Set.new()
     let direct_allowed: Set<i32> = Set.new()
+    let stale_subtree: Set<i32> = Set.new()
 
     for t in plan.targets {
-        let _ = original_keys.insert(t.proc.key())
+        let inherited = mode == .Expand && t.tree.parent_pid != 0 && !stale_subtree.contains(t.tree.parent_pid)
+        if !t.direct && !inherited {
+            let _ = stale_subtree.insert(t.proc.pid)
+            continue
+        }
+        let key = t.proc.key()
         if t.direct {
-            let _ = direct_allowed.insert(t.proc.pid)
+            let _ = direct_allowed.insert(key.pid)
         }
         let snap_idx = snap_by_pid.lookup(t.proc.pid)
         let cur = match snap_idx {
@@ -712,7 +751,7 @@ pub fn refresh_confirmed_targets(
             .None => t.proc,
         }
         let liveness: ProcLiveness = if snap_idx.is_none() {
-            check_proc_liveness(t.proc.key())
+            check_proc_liveness(key)
         } else if cur.start_token != t.proc.start_token {
             let _ = reused_pids.insert(cur.pid)
             .Exited
@@ -738,17 +777,34 @@ pub fn refresh_confirmed_targets(
         }
         match ctx.evaluate(cur, t.explicit_pid) {
             .Allow => {
-                if snap_idx.is_none() {
-                    missing_targets.push(t.clone())
-                    continue
+                let stale_ports = plan.port_only_matches.get_view(key).filter { required =>
+                    match live_ports.get_view(key.pid) {
+                        .Some(ports) => !required.any({ port => ports.contains(port) }),
+                        .None => true,
+                    }
                 }
-                live_refreshed.push(KillTarget {
+                if stale_ports is .Some(ports) {
+                    let _ = direct_allowed.remove(key.pid)
+                    let addresses = std.text.join(["tcp:$port" for port in ports.view_of()], " or ")
+                    let msg = "pid ${cur.pid} (${cur.name}): cannot verify a listener on $addresses, refusing to signal"
+                    port_refusals.insert(key, make_no_signal_result(cur, t.ports, .BlockedGuardrail, .Some(msg)))
+                    if !inherited {
+                        let _ = stale_subtree.insert(key.pid)
+                        continue
+                    }
+                }
+                let refreshed = KillTarget {
                     proc: cur.clone(),
                     ports: t.ports.clone(),
                     tree: t.tree,
                     explicit_pid: t.explicit_pid,
-                    direct: t.direct,
-                })
+                    direct: t.direct && stale_ports.is_none(),
+                }
+                if snap_idx.is_none() {
+                    missing_targets.push(refreshed)
+                } else {
+                    live_refreshed.push(refreshed)
+                }
             },
             .Skip(reason) => {
                 let _ = protected_pids.insert(cur.pid)
@@ -811,19 +867,18 @@ pub fn refresh_confirmed_targets(
 
     live_refreshed.append_move(move missing_targets)
     if mode == .Expand && !live_refreshed.is_empty() {
-        let nodes = build_initial_tree_plan(live_refreshed, snap.procs, ctx, mut plan.skipped)
-        let new_pids = [n.proc.pid for n in nodes if !original_keys.contains(n.proc.key())]
-        if !new_pids.is_empty() && !Platform.is_interrupted() {
-            let fetched = fetch_ports_by_pid(new_pids)
-            for n in mut nodes {
-                if !original_keys.contains(n.proc.key()) {
-                    n.ports = format_proc_ports(n.proc.pid, fetched)
-                }
-            }
+        let expanded = build_initial_tree_plan(live_refreshed, snap.procs, ctx, mut plan.skipped)
+        if !check_ports && !Platform.is_interrupted() {
+            fill_new_tree_ports(plan.targets, mut expanded)
         }
-        plan.targets = nodes
+        plan.targets = expanded
     } else {
         plan.targets = live_refreshed
+    }
+    if check_ports {
+        for t in mut plan.targets {
+            t.ports = format_proc_ports(t.proc.pid, live_ports)
+        }
     }
     if requested_tree && plan.targets.len() > 1u64 {
         let parents = if mode == .Selected { guard.ppid_by_pid } else { Map.new() }

@@ -629,20 +629,32 @@ priv fn mark_interrupted(mut tracked: Vec<TrackedProc>) needs { Platform } {
     }
 }
 
-priv fn collect_results(move tracked: Vec<TrackedProc>, start_ms: u64) -> Vec<KillResultJson> {
+priv fn collect_results(
+    move tracked: Vec<TrackedProc>,
+    start_ms: u64,
+    move port_refusals: Map<ProcKey, KillResultJson>,
+) -> Vec<KillResultJson> {
     let out: Vec<KillResultJson> = Vec.with_capacity(tracked.len())
     for t in move tracked {
+        let key = t.proc.key()
         if to_result_json(move t, start_ms) is .Some(res) {
+            let _ = port_refusals.shift_remove(key)
             out.push(res)
         }
     }
-    out
+    if port_refusals.is_empty() {
+        return out
+    }
+    let results = [r for (_, r) in move port_refusals.into_entries()]
+    results.append_move(move out)
+    results
 }
 
 pub fn execute_kill(
     move targets: Vec<KillTarget>,
     policy: KillPolicy,
     tree: TreeMode,
+    move port_refusals: Map<ProcKey, KillResultJson>,
 ) -> EscalationOutcome needs { Platform } {
     let start_ms = Platform.now_ms()
 
@@ -658,7 +670,7 @@ pub fn execute_kill(
     }
 
     let exec_skipped: Vec<SkippedJson> = []
-    try {
+    let interrupted = try {
         check_interrupted()?
         match policy {
             .SingleSignal(sig_num) => {
@@ -718,19 +730,16 @@ pub fn execute_kill(
                 run_wait_loop(mut tracked, tree, t2_ms, mut exec_skipped)?
             },
         }
-        EscalationOutcome {
-            results: collect_results(move tracked, start_ms),
-            skipped: exec_skipped,
-            interrupted: false,
-        }
+        false
     } catch {
         Interrupted {} => {
             mark_interrupted(mut tracked)
-            EscalationOutcome {
-                results: collect_results(move tracked, start_ms),
-                skipped: exec_skipped,
-                interrupted: true,
-            }
+            true
         },
+    }
+    EscalationOutcome {
+        results: collect_results(move tracked, start_ms, move port_refusals),
+        skipped: exec_skipped,
+        interrupted: interrupted,
     }
 }

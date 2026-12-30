@@ -42,29 +42,12 @@ else
 fi
 
 OS_RAW="$(uname -s)"
-case "$OS_RAW" in
-Darwin) OS="macos" ;;
-Linux) OS="linux" ;;
-*) fail "unsupported operating system '$OS_RAW'. Supported systems are macOS and Linux." ;;
-esac
-
 ARCH_RAW="$(uname -m)"
-case "$ARCH_RAW" in
-arm64 | aarch64) ARCH="arm64" ;;
-x86_64 | amd64) ARCH="x64" ;;
-*)
-  fail "unsupported architecture '$ARCH_RAW'. Prebuilt archives target macOS arm64 and Linux x86-64."
-  ;;
-esac
-
-case "${OS}/${ARCH}" in
-macos/arm64 | linux/x64) ;;
-linux/arm64)
-  fail "no prebuilt binary for linux/arm64. See https://github.com/$REPO#build-from-source for build instructions."
-  ;;
-*)
-  fail "no prebuilt binary for ${OS}/${ARCH}. Prebuilt archives target macos/arm64 and linux/x64."
-  ;;
+case "$OS_RAW/$ARCH_RAW" in
+Darwin/arm64 | Darwin/aarch64) TARGET="macos-arm64" ;;
+Linux/x86_64 | Linux/amd64) TARGET="linux-x64" ;;
+Linux/arm64 | Linux/aarch64) TARGET="linux-arm64" ;;
+*) fail "no prebuilt binary for $OS_RAW/$ARCH_RAW. Prebuilt archives target macOS arm64, Linux x86-64, and Linux arm64." ;;
 esac
 
 if [ -n "${GARROTE_VERSION:-}" ]; then
@@ -86,7 +69,7 @@ case "$VERSION" in
 esac
 BASE_URL="https://github.com/$REPO/releases/download/$VERSION"
 
-ARCHIVE="garrote-${VERSION}-${OS}-${ARCH}.tar.gz"
+ARCHIVE="garrote-${VERSION}-${TARGET}.tar.gz"
 DEST="$INSTALL_DIR/garrote"
 if [ -d "$DEST" ]; then
   fail "destination '$DEST' is a directory. Remove it or set GARROTE_INSTALL_DIR to another directory."
@@ -104,14 +87,16 @@ trap 'cleanup' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+download() {
+  curl -fsSL "$BASE_URL/$1" -o "$TMPDIR_INST/$1" || fail "failed to download $BASE_URL/$1. Check your network connection and that release '$VERSION' exists."
+}
+
+download SHA256SUMS.txt
+EXPECTED="$(awk -v file="$ARCHIVE" '$2 == file || $2 == ("*" file) { print $1 }' "$TMPDIR_INST/SHA256SUMS.txt")"
+[ -n "$EXPECTED" ] || fail "release '$VERSION' has no prebuilt binary for $TARGET (missing $ARCHIVE in SHA256SUMS.txt). See https://github.com/$REPO#build-from-source for build instructions."
+
 printf "Downloading %s...\n" "$ARCHIVE"
-for FILE in "$ARCHIVE" "SHA256SUMS.txt"; do
-  curl -fsSL "$BASE_URL/$FILE" -o "$TMPDIR_INST/$FILE" || fail "failed to download $BASE_URL/$FILE. Check your network connection and that release '$VERSION' exists."
-done
-
-EXPECTED="$(awk -v file="$ARCHIVE" '$2 == file || $2 == ("*" file) { print $1; exit }' "$TMPDIR_INST/SHA256SUMS.txt")"
-[ -n "$EXPECTED" ] || fail "no checksum entry for $ARCHIVE in SHA256SUMS.txt"
-
+download "$ARCHIVE"
 if [ "$SHA_TOOL" = "sha256sum" ]; then
   ACTUAL="$(sha256sum <"$TMPDIR_INST/$ARCHIVE" | awk '{print $1}')"
 else
@@ -130,7 +115,7 @@ mkdir -p "$INSTALL_DIR"
 STAGE="$(mktemp "$INSTALL_DIR/.garrote.XXXXXX")"
 cp "$TMPDIR_INST/garrote" "$STAGE"
 chmod 755 "$STAGE"
-BUILT_VERSION="$("$STAGE" --version)" || fail "the downloaded binary cannot run on this system. Prebuilt binaries target macOS 15+ arm64 and Linux x86-64 with glibc."
+BUILT_VERSION="$("$STAGE" --version)" || fail "the downloaded binary cannot run on this system. Prebuilt binaries target macOS 15+ on Apple silicon and Linux (x86-64 or arm64) with glibc 2.36+."
 [ "$BUILT_VERSION" = "garrote ${VERSION#v}" ] || fail "expected garrote ${VERSION#v}, got '$BUILT_VERSION'."
 mv -f "$STAGE" "$DEST"
 STAGE=""

@@ -97,6 +97,8 @@ garrote -h | --help | -V | --version
 
 Garrote deduplicates matches by \`(pid, start_token)\`. If a name, command line, or regex matches several eligible processes, Garrote prompts on a TTY. Without a TTY or with \`--json\`, it exits \`4\` unless you pass \`--yes\`. PID and port targets skip this prompt, even if a port has multiple listeners. A dry run never prompts.
 
+After you confirm, Garrote rechecks selected listeners. If a running process no longer listens on any port it matched, Garrote skips it and exits \`3\` unless another target or a confirmed tree also selects it. A new listener doesn't inherit the selection.
+
 | Syntax | Shorthand | Meaning |
 | --- | --- | --- |
 | \`port:3000\`, \`tcp:3000\` | \`:3000\` | Processes listening on TCP port 3000 (\`LISTEN\`) |

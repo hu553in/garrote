@@ -532,6 +532,186 @@ test "confirmation: non-TTY and --json return 4 with zero signals, while port mu
     }
 }
 
+test "confirmation: port targets must still own at least one of their original matches" {
+    let cases: Vec<(str, u8, Vec<i32>)> = [("1", 3u8, []), ("a", 3u8, [802]), ("2", 0u8, [802])]
+    for (answer, expected_code, expected_pids) in cases {
+        provide { Platform.Fake, std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            let st = FakeState { tty_lines: [.Line(answer.clone())], tty_on_read_advance_ms: 500u64 }
+            st.procs.push(mk_proc(801, 1, "api", "api"))
+            st.procs.push(mk_proc(802, 1, "worker", "worker"))
+            st.procs.push(mk_proc(803, 1, "replacement", "replacement"))
+            let api = PortBinding { pid: 801, owner_uid: 501u32, local_port: 3000u16 }
+            let other = PortBinding { local_port: 3100u16, ..api }
+            let worker = PortBinding { pid: 802, owner_uid: 501u32, local_port: 4000u16 }
+            let kept = PortBinding { local_port: 5000u16, ..worker }
+            st.ports = [api, other, worker, kept]
+            st.events.push(ScheduledEvent {
+                at_ms: 200u64,
+                event: .SetPorts([PortBinding { pid: 803, ..api }, PortBinding { pid: 801, ..worker }, other, kept]),
+            })
+            FakePlatformControl.set_state(move st)
+
+            let code = run_cli(["-i", "-s", "USR1", ":3000", ":4000", ":5000"])
+            assert [s.pid for s in FakePlatformControl.sent_signals()] == expected_pids
+            assert code == expected_code
+            let err = std.sys.Stdio.Capture.stderr_text()?
+            if expected_code == 3u8 {
+                assert err.contains("pid 801") && err.contains("tcp:3000") && !err.contains("tcp:3100")
+            } else {
+                assert err.is_empty()
+            }
+        }
+    }
+}
+
+test "confirmation: port release preserves independent matches in either order" {
+    for selector in ["pid:801", "name:api", "cmd:serve", "re:^app"] {
+        for port_first in [true, false] {
+            provide { Platform.Fake, std.sys.Stdio.Capture } {
+                std.sys.Stdio.Capture.set_tty(true)
+                let st = FakeState { tty_lines: [.Line("a")], tty_on_read_advance_ms: 500u64 }
+                st.procs.push(mk_proc(801, 1, "api", "app serve"))
+                st.ports.push(PortBinding { pid: 801, owner_uid: 501u32, local_port: 3000u16 })
+                st.events.push(ScheduledEvent { at_ms: 200u64, event: .SetPorts([]) })
+                FakePlatformControl.set_state(move st)
+
+                let args: Vec<str> = if port_first {
+                    ["-i", ":3000", selector.clone()]
+                } else {
+                    ["-i", selector.clone(), ":3000"]
+                }
+                assert run_cli(args) == 0u8
+                assert [s.pid for s in FakePlatformControl.sent_signals()] == [801]
+            }
+        }
+    }
+}
+
+test "confirmation: port release drops only the tree that depended on that listener" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { tty_lines: [.Line("a")], tty_on_read_advance_ms: 500u64 }
+        st.procs.push(mk_proc(801, 1, "api", "api"))
+        st.procs.push(mk_proc(802, 801, "worker", "worker"))
+        st.procs.push(mk_proc(803, 802, "leaf", "leaf"))
+        st.procs.push(mk_proc(804, 801, "independent", "independent"))
+        st.procs.push(mk_proc(805, 804, "listener", "listener"))
+        st.procs.push(mk_proc(806, 1, "other", "independent"))
+        st.ports.push(PortBinding { pid: 801, owner_uid: 501u32, local_port: 3000u16 })
+        st.ports.push(PortBinding { pid: 805, owner_uid: 501u32, local_port: 3000u16 })
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .SetPorts([]) })
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .Reparent { pid: 802, ppid: 1 } })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "-9", ":3000", "cmd:independent"]) == 3u8
+        let sent = [s.pid for s in FakePlatformControl.sent_signals()]
+        assert sent.len() == 3u64 && sent.contains(804) && sent.contains(805) && sent.contains(806)
+        assert !std.sys.Stdio.Capture.stderr_text()?.contains("pid 805")
+    }
+}
+
+test "confirmation: a protected ancestor blocks the tree but preserves the port refusal" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { os: .Linux, tty_lines: [.Line("a")], tty_on_read_advance_ms: 500u64 }
+        st.procs.push(mk_proc(801, 1, "root", "root"))
+        st.procs.push(mk_proc(802, 801, "worker", "worker"))
+        st.procs.push(mk_proc(803, 802, "api", "api"))
+        st.ports.push(PortBinding { pid: 803, owner_uid: 501u32, local_port: 3000u16 })
+        st.events.push(ScheduledEvent {
+            at_ms: 200u64,
+            event: .Exec { pid: 802, name: "sshd", cmdline: "/usr/sbin/sshd" },
+        })
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .SetPorts([]) })
+        FakePlatformControl.set_state(move st)
+
+        let code = run_cli(["--tree", "-i", "-9", "pid:801", ":3000"])
+        assert [s.pid for s in FakePlatformControl.sent_signals()] == [801]
+        assert code == 3u8
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("pid 803") && err.contains("tcp:3000")
+    }
+}
+
+test "confirmation: port overlap keeps a reparented worker in the confirmed tree" {
+    for listener in [802i32, 804] {
+        provide { Platform.Fake, std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            let st = FakeState { tty_lines: [.Line("a")], tty_on_read_advance_ms: 500u64 }
+            st.procs.push(mk_proc(801, 1, "root", "root"))
+            st.procs.push(mk_proc(802, 801, "api", "api"))
+            st.procs.push(mk_proc(803, 802, "middle", "middle"))
+            st.procs.push(mk_proc(804, 803, "leaf", "leaf"))
+            st.ports.push(PortBinding { pid: listener, owner_uid: 501u32, local_port: 3000u16 })
+            st.events.push(ScheduledEvent { at_ms: 200u64, event: .SetPorts([]) })
+            st.events.push(ScheduledEvent { at_ms: 200u64, event: .Exit(803) })
+            st.events.push(ScheduledEvent { at_ms: 200u64, event: .Reparent { pid: 804, ppid: 1 } })
+            FakePlatformControl.set_state(move st)
+
+            assert run_cli(["--tree", "-i", "-9", "pid:801", ":3000"]) == 0u8
+            assert [s.sig for s in FakePlatformControl.sent_signals() if s.pid == 804] == [std.sys.SIGKILL]
+        }
+    }
+}
+
+test "confirmation: port overlap clears only the same listener's refusal on a late tree match" {
+    for reuse in [true, false] {
+        provide { Platform.Fake, std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            let st = FakeState { tty_lines: [.Line("a")], tty_on_read_advance_ms: 500u64 }
+            st.procs.push(mk_proc(801, 1, "root", "root"))
+            st.procs.push(mk_proc(802, 801, "middle", "middle"))
+            st.procs.push(mk_proc(803, 802, "api", "api"))
+            let _ = st.hidden_in_snapshot.insert(802)
+            st.ports.push(PortBinding { pid: 803, owner_uid: 501u32, local_port: 3000u16 })
+            st.rules.push(.IgnoreSignal { pid: 801, sig: sig_int() })
+            st.events.push(ScheduledEvent { at_ms: 200u64, event: .SetPorts([]) })
+            st.events.push(ScheduledEvent { at_ms: 600u64, event: .HideInSnapshot { pid: 802, hidden: false } })
+            if reuse {
+                let replacement = mk_proc(803, 802, "replacement", "replacement")
+                replacement.start_token = 999999u64
+                st.events.push(ScheduledEvent { at_ms: 600u64, event: .Exit(803) })
+                st.events.push(ScheduledEvent { at_ms: 600u64, event: .Spawn(replacement) })
+            }
+            FakePlatformControl.set_state(move st)
+
+            let code = run_cli(["--tree", "-i", "--timeout", "400ms", "pid:801", ":3000"])
+            assert [s.sig for s in FakePlatformControl.sent_signals() if s.pid == 803] == [sig_term()]
+            let err = std.sys.Stdio.Capture.stderr_text()?
+            if reuse {
+                assert code == 3u8 && err.contains("pid 803 (api)")
+            } else {
+                assert code == 0u8
+                assert err.is_empty()
+            }
+        }
+    }
+}
+
+test "confirmation: --tree keeps confirmed children when a listener exits" {
+    let cases: Vec<(TimedEvent, u8)> = [
+        (.Exit(801), 0u8),
+        (.SetState { pid: 801, state: .Zombie }, 3u8),
+    ]
+    for (event, expected_code) in cases {
+        provide { Platform.Fake, std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            let st = FakeState { tty_lines: [.Line("a")], tty_on_read_advance_ms: 500u64 }
+            st.procs.push(mk_proc(801, 1, "api", "api"))
+            st.procs.push(mk_proc(802, 801, "worker", "worker"))
+            st.ports.push(PortBinding { pid: 801, owner_uid: 501u32, local_port: 3000u16 })
+            st.events.push(ScheduledEvent { at_ms: 200u64, event: event.clone() })
+            st.events.push(ScheduledEvent { at_ms: 200u64, event: .SetPorts([]) })
+            st.events.push(ScheduledEvent { at_ms: 200u64, event: .Reparent { pid: 802, ppid: 1 } })
+            FakePlatformControl.set_state(move st)
+
+            assert run_cli(["--tree", "-i", "-9", ":3000"]) == expected_code
+            assert [s.pid for s in FakePlatformControl.sent_signals()] == [802]
+        }
+    }
+}
+
 test "confirmation: TTY prompt handles cancel, empty Enter, EOF, all, multi-select, invalid/overlong retry, TTY failure, and Ctrl-C" {
     for reply in ["n", ""] {
         provide { Platform.Fake, std.sys.Stdio.Capture } {
@@ -894,6 +1074,10 @@ test "confirmation: --tree selection kills only picked rows, and --tree all refr
         st.procs.push(mk_proc(913, 911, "subhelper", "subhelper"))
         st.procs.push(mk_proc(914, 910, "ephemeral", "ephemeral"))
         st.events.push(ScheduledEvent { at_ms: 200u64, event: .Spawn(mk_proc(912, 910, "late-child", "late-child")) })
+        st.events.push(ScheduledEvent {
+            at_ms: 200u64,
+            event: .SetPorts([PortBinding { pid: 912, owner_uid: 501u32, local_port: 3000u16 }]),
+        })
         st.events.push(ScheduledEvent { at_ms: 200u64, event: .Exit(914) })
         st.events.push(ScheduledEvent {
             at_ms: 200u64,
@@ -903,7 +1087,9 @@ test "confirmation: --tree selection kills only picked rows, and --tree all refr
 
         assert run_cli(["--tree", "-9", "-i", "pid:910"]) == 0u8
         assert FakePlatformControl.alive_pids() == [911, 913]
-        assert std.sys.Stdio.Capture.stdout_text()?.contains("pid 914 (ephemeral) exited before signal")
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("pid 914 (ephemeral) exited before signal")
+        assert out.lines().any({ line => line.contains("pid 912 ") && line.contains("tcp:3000") })
     }
 
     provide { Platform.Fake, std.sys.Stdio.Capture } {

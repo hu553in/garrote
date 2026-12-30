@@ -28,8 +28,8 @@ $ garrote --dry-run --json :3000 :8080
 
 ## Install
 
-Garrote is pre-alpha. Expect bugs. Prebuilt binaries support macOS 15+ arm64 and Linux x86-64 with
-glibc.
+Garrote is pre-alpha. Expect bugs. Prebuilt binaries support macOS 15+ on Apple silicon and Linux
+(x86-64 or arm64) with glibc 2.36+.
 
 ### Homebrew
 
@@ -103,6 +103,10 @@ stop. Use `--dry-run` to preview them or `--yes` to confirm all. A port can matc
 without prompting. With `-i --tree`, choosing all includes new descendants. Choosing numbers limits
 the operation to the selected rows.
 
+After you confirm, Garrote rechecks selected listeners. If a running process no longer listens on
+any port it matched, Garrote skips it and exits `3` unless another target or a confirmed tree also
+selects it. A new listener doesn't inherit the selection.
+
 If the chain of parent processes is incomplete, Garrote blocks targets it cannot rule out as
 ancestors. On Linux, processes started after the oldest visible parent in the chain remain eligible.
 `garrote list --ports` can succeed with incomplete results. Check `hidden_ports` and
@@ -133,7 +137,8 @@ On Linux, Garrote reads `/proc` in Blood. On macOS, [a C shim](c/macos_proc.c) p
 Use [Blood](https://blood-lang.org) matching `toolchain` in [package.blood](package.blood). Use Bun
 and Node.js matching `packageManager` and `engines.node` in [site/package.json](site/package.json).
 On Linux, install Make, Clang 16 or newer, LLD, `ps` (procps or procps-ng), and the tools listed in
-the Homebrew command. On macOS, install the Command Line Tools and run:
+the Homebrew command. ASan and UBSan tests require the matching compiler-rt package
+(`libclang-rt-dev` on Ubuntu). On macOS, install the Command Line Tools and run:
 
 ```bash
 brew install clang-format cppcheck shfmt shellcheck lefthook actionlint cocogitto
@@ -168,11 +173,11 @@ make release-patch
 
 `release-it` bumps the version across `package.blood`, `src/model.blood`, `site/package.json`, and
 `site/src/data/meta.json`, commits `chore(release): vX.Y.Z`, and pushes the annotated tag. Pushing a
-`v*.*.*` tag triggers [CI](.github/workflows/ci.yml) to build and test macOS arm64 and Linux x86-64
-binaries, then publish a GitHub Release with Conventional Commits notes and `SHA256SUMS.txt`. CI
-also opens a formula bump PR in [`hu553in/homebrew-tap`](https://github.com/hu553in/homebrew-tap),
-which requires a `HOMEBREW_TAP_TOKEN` secret with **Contents** and **Pull requests** write access on
-that repo.
+`v*.*.*` tag triggers [CI](.github/workflows/ci.yml) to build and test macOS arm64, Linux x86-64,
+and Linux arm64 binaries, then publish a GitHub Release with Conventional Commits notes and
+`SHA256SUMS.txt`. For the latest release, CI also opens a formula bump PR in
+[`hu553in/homebrew-tap`](https://github.com/hu553in/homebrew-tap), which requires a
+`HOMEBREW_TAP_TOKEN` secret with **Contents** and **Pull requests** write access on that repo.
 
 ## Deployment
 
