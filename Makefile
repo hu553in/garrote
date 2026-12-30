@@ -7,7 +7,7 @@ C_COMPILER ?= clang
 CLANG_FORMAT ?= clang-format
 CPPCHECK ?= cppcheck
 RELEASE_IT := bunx --minimum-release-age 3d release-it
-SHELL_FILES := install.sh
+SHELL_FILES := install.sh assets/demo.sh
 C_FORMAT_FILES := c/macos_proc.c tests/fixtures/sleeper.c
 C_CHECK_FILES := tests/fixtures/sleeper.c
 C_FLAGS := -std=c11 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wdouble-promotion -Wformat=2 -Wundef \
@@ -146,6 +146,10 @@ check-fix: lint-fix
 .PHONY: bench
 bench:
 	BLOOD="$(BLOOD)" bun bench/run.ts
+
+.PHONY: demo
+demo:
+	bash assets/demo.sh
 
 .PHONY: clean
 clean:

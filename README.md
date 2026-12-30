@@ -8,6 +8,8 @@
 A native process and port killer for macOS and Linux, written in [Blood](https://blood-lang.org).
 Target a TCP port, PID, process name, command line, or regex.
 
+![Garrote lists TCP listeners, frees port 3000, then stops the API on port 8080 and its worker.](assets/demo.gif)
+
 - **Free a port.** Run `garrote :3000` to stop the processes listening on TCP port 3000. Garrote
   reads `sysctl` and `libproc` on macOS and `/proc` on Linux.
 - **Give processes time to exit.** By default, `--bleed` sends `SIGINT` and waits up to 1.5s, then
@@ -143,6 +145,9 @@ make check
 - Run `make check-static` or `make check-static-fix` for static checks without tests, site builds,
   or vulnerability audits.
 - Run `bun --cwd site dev` to preview the site locally on port `4321`.
+- Run `make demo` to regenerate [the terminal GIF](assets/demo.gif). It starts the Docker containers
+  required by [the VHS tape](assets/demo.tape). Use a Linux x86-64 build at `./garrote` on Linux or
+  `dist/garrote-linux-x64` on macOS, or set `GARROTE_BIN` to its absolute path.
 
 ### Releases
 
