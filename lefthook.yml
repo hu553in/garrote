@@ -6,6 +6,12 @@ commit-msg:
   commands:
     cocogitto:
       run: cog verify --ignore-merge-commits --ignore-fixup-commits --file '{1}'
+    site-data:
+      run: |
+        staged=$(mktemp -d) || exit 1
+        trap 'rm -rf "$staged"' EXIT
+        git checkout-index --all --prefix="$staged/" && bun --cwd "$staged/site" sync:check
+      fail_text: Stage the updated site data with its sources.
 
 pre-commit:
   jobs:

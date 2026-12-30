@@ -41,7 +41,6 @@ suspicious = "error"
   "error",
   { minimumDescriptionLength = 3, "ts-check" = false, "ts-expect-error" = "allow-with-description" },
 ]
-"typescript/consistent-return" = "off"
 "typescript/no-confusing-void-expression" = ["error", { ignoreArrowShorthand = true }]
 "typescript/no-explicit-any" = "error"
 "typescript/prefer-readonly-parameter-types" = "off"

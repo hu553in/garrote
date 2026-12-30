@@ -3,7 +3,7 @@ Package {
     version: "0.1.0"
     entry: "garrote.main"
     src: "src"
-    toolchain: "0.0.27"
+    toolchain: "0.0.28"
     caps: [.Clock, .Env, .Fs, .Process, .Stdio]
     deps: [
         Dep { name: "regex", source: .Blood }

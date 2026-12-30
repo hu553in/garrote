@@ -14,7 +14,7 @@ interface SiteMeta {
 const STATIC_PROJECT_META = {
   bloodUrl: 'https://blood-lang.org',
   homebrewFormula: 'hu553in/tap/garrote',
-  platforms: 'macOS 15+ arm64 and Linux x86-64',
+  platforms: 'macOS 15+ arm64 and Linux x86-64 with glibc',
 } as const;
 
 export const SITE_META: SiteMeta = {

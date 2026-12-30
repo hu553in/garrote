@@ -3,6 +3,7 @@ import {
   HOMEBREW_INSTALL_COMMAND,
   isHttpUrl,
   SHELL_INSTALL_COMMAND,
+  SITE_META,
 } from '../../content/meta';
 import { CopyButton } from '../ui/CopyButton';
 import { SiteLink } from '../ui/SiteLink';
@@ -27,6 +28,7 @@ const TERMINAL_METHODS = [
 ] as const;
 
 const INSTALL_LINKS = [
+  { label: 'Build from source', href: `${SITE_META.repoUrl}#build-from-source` },
   { label: 'CLI reference', href: '/index.md' },
   { label: 'llms.txt', href: '/llms.txt' },
   { label: 'install.sh', href: '/install.sh' },

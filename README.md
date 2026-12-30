@@ -28,7 +28,8 @@ $ garrote --dry-run --json :3000 :8080
 
 ## Install
 
-Garrote is pre-alpha. Expect bugs. Prebuilt binaries support macOS 15+ arm64 and Linux x86-64.
+Garrote is pre-alpha. Expect bugs. Prebuilt binaries support macOS 15+ arm64 and Linux x86-64 with
+glibc.
 
 ### Homebrew
 
@@ -50,7 +51,8 @@ installed binary.
 ### Build from source
 
 Install Make, Clang, and the [Blood](https://blood-lang.org) version pinned in
-[package.blood](package.blood). On Linux, install `lld` for link-time optimization.
+[package.blood](package.blood). On Linux, use Clang 16 or newer and install `lld` for link-time
+optimization.
 
 ```bash
 git clone https://github.com/hu553in/garrote
@@ -128,14 +130,18 @@ On Linux, Garrote reads `/proc` in Blood. On macOS, [a C shim](c/macos_proc.c) p
 
 ## Development
 
-Development requires [Blood](https://blood-lang.org) matching `toolchain` in
-[package.blood](package.blood), Bun, and Node.js matching `engines.node` in
-[site/package.json](site/package.json). On Linux, install `make`, `clang`, `lld`, `clang-format`,
-`cppcheck`, `shfmt`, `shellcheck`, `lefthook`, `actionlint`, and `cocogitto` via your package
-manager.
+Use [Blood](https://blood-lang.org) matching `toolchain` in [package.blood](package.blood). Use Bun
+and Node.js matching `packageManager` and `engines.node` in [site/package.json](site/package.json).
+On Linux, install Make, Clang 16 or newer, LLD, `ps` (procps or procps-ng), and the tools listed in
+the Homebrew command. On macOS, install the Command Line Tools and run:
 
 ```bash
 brew install clang-format cppcheck shfmt shellcheck lefthook actionlint cocogitto
+```
+
+On either platform:
+
+```bash
 make install-deps
 lefthook install
 make check
@@ -145,13 +151,15 @@ make check
 - Run `make check-static` or `make check-static-fix` for static checks without tests, site builds,
   or vulnerability audits.
 - Run `bun --cwd site dev` to preview the site locally on port `4321`.
-- Run `make demo` to regenerate [the terminal GIF](assets/demo.gif). It starts the Docker containers
-  required by [the VHS tape](assets/demo.tape). Use a Linux x86-64 build at `./garrote` on Linux or
+- With Docker, VHS, and FFmpeg installed, run `make demo` to regenerate
+  [the terminal GIF](assets/demo.gif). It starts the Docker containers required by
+  [the VHS tape](assets/demo.tape). Use a Linux x86-64 build at `./garrote` on Linux or
   `dist/garrote-linux-x64` on macOS, or set `GARROTE_BIN` to its absolute path.
 
 ### Releases
 
-Start from a clean `main` checkout.
+Start from a clean `main` checkout tracking `origin/main`. Release It! calculates the next version
+from Git tags.
 
 ```bash
 make release-patch
@@ -168,10 +176,10 @@ that repo.
 
 ## Deployment
 
-The `garrote-site` Worker uses Cloudflare Workers Builds with the GitHub `main` branch.
+Configure Cloudflare Workers Builds for the `garrote-site` Worker on the GitHub `main` branch.
 
 - Root directory `site`.
-- Watch paths `site/*`, `bench/results.json`, `install.sh`, and `package.blood`.
+- Watch paths `site/*`, `bench/results.json`, `install.sh`, `package.blood`, and `src/model.blood`.
 - Build command `bun run build`. This runs `bun sync` before `cf build`.
 - Deploy command `bun cf deploy --prebuilt`.
 

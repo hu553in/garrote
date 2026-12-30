@@ -71,7 +71,7 @@ The installer checks the archive checksum and runs \`garrote --version\` before 
 
 ### Build from source
 
-Install Make, Clang, and Blood \`v${SITE_META.toolchain}\`. On Linux, install \`lld\` for link-time optimization.
+Install Make, Clang, and Blood \`v${SITE_META.toolchain}\`. On Linux, use Clang 16 or newer and install \`lld\` for link-time optimization.
 
 \`\`\`sh
 git clone ${SITE_META.repoUrl}

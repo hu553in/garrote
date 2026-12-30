@@ -51,11 +51,11 @@ lint: require-site-deps
 
 .PHONY: lint-fix
 lint-fix: require-site-deps
-	shfmt -w $(SHELL_FILES)
-	$(CLANG_FORMAT) -i $(C_FORMAT_FILES)
 	bun lint --no-script --max-warnings 0 --fix scripts tests bench
 	bun fmt
 	bun --cwd site lint:fix
+	$(CLANG_FORMAT) -i $(C_FORMAT_FILES)
+	shfmt -w $(SHELL_FILES)
 	$(MAKE) sync
 
 .PHONY: check-blood
@@ -71,7 +71,7 @@ check-c:
 	for f in $(C_CHECK_FILES); do \
 		$(C_COMPILER) --analyze $(C_ANALYZE_FLAGS) $(C_FLAGS) -o "$$tmpdir/$$(basename "$$f").plist" "$$f"; \
 	done
-	$(CPPCHECK) --enable=warning,style,performance,portability --check-level=exhaustive --error-exitcode=1 --std=c11 --suppress=missingIncludeSystem $(C_CHECK_FILES)
+	$(CPPCHECK) --enable=warning,style,performance,portability --check-level=exhaustive --error-exitcode=1 --std=c11 $(C_CHECK_FILES)
 
 .PHONY: check-scripts
 check-scripts: require-site-deps
@@ -92,7 +92,7 @@ check-vulns:
 	bun --cwd site check:vulns
 
 .PHONY: check-static
-check-static: check-scripts lint check-blood check-c check-site check-meta
+check-static: lint check-scripts check-blood check-c check-site check-meta
 
 .PHONY: check-static-fix
 check-static-fix: lint-fix
