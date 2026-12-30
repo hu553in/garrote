@@ -222,67 +222,33 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Check latest release tag
-        id: latest-release
+      - name: Prepare Homebrew formula for the latest release
+        id: prepare
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           VERSION: ${{ github.ref_name }}
         run: |
-          BODY="$(mktemp)"
-          trap 'rm -f "$BODY"' EXIT
-          STATUS="$(curl -sS -o "$BODY" -w '%{http_code}' \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H "X-GitHub-Api-Version: 2026-03-10" \
-            "https://api.github.com/repos/${REPO}/releases/latest")"
-          if [ "$STATUS" != "200" ]; then
-            echo "GitHub API returned HTTP $STATUS checking latest release" >&2
-            cat "$BODY" >&2
-            exit 1
-          fi
-          LATEST_TAG="$(jq -er '.tag_name' "$BODY")"
-          if [ "$LATEST_TAG" = "$VERSION" ]; then
-            echo "is_latest=true" >> "$GITHUB_OUTPUT"
-          else
+          LATEST_TAG="$(gh api "repos/$REPO/releases/latest" | jq -er '.tag_name')"
+          if [ "$LATEST_TAG" != "$VERSION" ]; then
             echo "Skipping Homebrew bump: $VERSION is not latest release ($LATEST_TAG)"
-            echo "is_latest=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-      - name: Download published SHA256SUMS.txt
-        if: steps.latest-release.outputs.is_latest == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          VERSION: ${{ github.ref_name }}
-        run: |
-          mkdir -p dist
-          gh release download "$VERSION" --repo "$REPO" -p SHA256SUMS.txt -D dist
-          cat dist/SHA256SUMS.txt
-      - name: Open hu553in/homebrew-tap formula PR
-        if: steps.latest-release.outputs.is_latest == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          REPO: ${{ github.repository }}
-          VERSION: ${{ github.ref_name }}
-        run: |
-          : "${GH_TOKEN:?Set the HOMEBREW_TAP_TOKEN secret}"
+
+          directory="$(mktemp -d "$RUNNER_TEMP/homebrew-proposals.XXXXXX")"
+          cd "$directory"
+          gh release download "$VERSION" --repo "$REPO" -p SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
           MAC_TAR="garrote-${VERSION}-macos-arm64.tar.gz"
           LIN_TAR="garrote-${VERSION}-linux-x64.tar.gz"
-          MAC_SHA="$(awk -v f="$MAC_TAR" '$2 == f { print $1 }' dist/SHA256SUMS.txt)"
-          LIN_SHA="$(awk -v f="$LIN_TAR" '$2 == f { print $1 }' dist/SHA256SUMS.txt)"
+          MAC_SHA="$(awk -v f="$MAC_TAR" '$2 == f { print $1 }' SHA256SUMS.txt)"
+          LIN_SHA="$(awk -v f="$LIN_TAR" '$2 == f { print $1 }' SHA256SUMS.txt)"
           test -n "$MAC_SHA"
           test -n "$LIN_SHA"
 
-          TAP_REPO="hu553in/homebrew-tap"
-          BRANCH="bump-garrote-${VERSION}"
-          TITLE="chore: bump garrote to ${VERSION}"
-
-          gh auth setup-git
-          gh repo clone "$TAP_REPO" tap -- --depth 1
-          cd tap
-          git checkout -B "$BRANCH"
-          mkdir -p Formula
-          cat > Formula/garrote.rb <<EOF
+          cat > garrote.rb <<EOF
           class Garrote < Formula
             desc "Native process and port killer written in Blood"
             homepage "https://garrote.hu553in.dev"
@@ -319,27 +285,17 @@ jobs:
           end
           EOF
 
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/garrote.rb
-          if git diff --cached --quiet; then
-            echo "Formula/garrote.rb is already up to date"
-            exit 0
-          fi
-
-          git commit -m "$TITLE"
-          expected_oid="$(git ls-remote --heads origin "refs/heads/${BRANCH}" | awk '{print $1}')"
-          git push --force-with-lease="refs/heads/${BRANCH}:${expected_oid}" origin "HEAD:refs/heads/${BRANCH}"
-
-          pr_number="$(gh pr list --repo "$TAP_REPO" --head "$BRANCH" --state open --json number --jq '.[0].number // ""')"
-          if [ -z "$pr_number" ]; then
-            gh pr create \
-              --repo "$TAP_REPO" \
-              --base main \
-              --head "$BRANCH" \
-              --title "$TITLE" \
-              --body "Automated Homebrew formula update for garrote ${VERSION}." \
-              --assignee hu553in
-          else
-            gh pr edit "$pr_number" --repo "$TAP_REPO" --title "$TITLE" --add-assignee hu553in
-          fi
+          jq -n \
+            --arg version "$VERSION" \
+            --arg title "chore: bump garrote to ${VERSION}" \
+            --arg body "Automated Homebrew formula update for garrote ${VERSION}." \
+            --rawfile formula garrote.rb \
+            '{version: $version, title: $title, body: $body, formulae: {garrote: $formula}}' \
+            > garrote.json
+          echo "directory=$directory" >> "$GITHUB_OUTPUT"
+      - name: Open hu553in/homebrew-tap formula PR
+        if: steps.prepare.outputs.directory != ''
+        uses: hu553in/repo-ops/.github/actions/publish-homebrew@main
+        with:
+          directory: ${{ steps.prepare.outputs.directory }}
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
