@@ -1,0 +1,38 @@
+{
+  "$schema": "https://raw.githubusercontent.com/hashgraph-online/awesome-blood/main/schema/blood-resource-v1.2.0.schema.json",
+  "specVersion": "1.2.0",
+  "name": "garrote",
+  "kind": "cli-tool",
+  "summary": "Garrote stops processes by TCP port, PID, name, or command line on macOS and Linux.",
+  "url": "https://github.com/hu553in/garrote",
+  "license": "MIT",
+  "platforms": ["linux", "macos"],
+  "packages": [
+    {
+      "path": ".",
+      "releaseTag": "v{version}",
+      "access": [
+        {
+          "kind": "Clock",
+          "reason": "Times the wait between signals and measures elapsed time."
+        },
+        {
+          "kind": "Env",
+          "reason": "Reads command-line arguments."
+        },
+        {
+          "kind": "Fs",
+          "reason": "Reads process and socket data from /proc on Linux and opens the terminal for confirmation."
+        },
+        {
+          "kind": "Process",
+          "reason": "Checks whether processes are running and sends signals to stop them."
+        },
+        {
+          "kind": "Stdio",
+          "reason": "Checks for a terminal and writes results, prompts, and diagnostics."
+        }
+      ]
+    }
+  ]
+}

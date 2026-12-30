@@ -238,11 +238,11 @@ export function normalizeBenchmarks(
   };
 }
 
-export function formatHyperfineCommand(machine: BenchmarkMachine | null): string {
+export function formatHyperfineSummary(machine: BenchmarkMachine | null): string {
   const tool = machine?.hyperfine ?? 'hyperfine';
   const warmup = machine?.warmup ?? DEFAULT_BENCH_WARMUP;
   const runs = machine?.runs ?? DEFAULT_BENCH_RUNS;
-  return `${tool} --warmup ${warmup} --runs ${runs}`;
+  return `${tool} (--warmup ${warmup} --runs ${runs})`;
 }
 
 export function formatBuildLabel(machine: BenchmarkMachine | null): string {
@@ -315,7 +315,7 @@ function renderBenchmarkProvenance(data: BenchmarkData): string {
   if (!m) return '';
   const parts = [
     formatMachineSummary(data, true),
-    m.hyperfine ? `\`${formatHyperfineCommand(m)}\`` : undefined,
+    m.hyperfine ? formatHyperfineSummary(m) : undefined,
     m.builtByBench === undefined ? undefined : `\`${formatBuildLabel(m)}\``,
   ].filter(Boolean);
   return parts.length > 0 ? `Measured: ${parts.join(' · ')}.` : '';

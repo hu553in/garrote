@@ -221,20 +221,9 @@ test "list output: empty --ports, table pipe alignment, --tree subtree and cycli
 }
 
 test "output: human text sanitizes control chars while JSON keeps raw cmdline" {
-    let raw_bytes = std.bytes.Bytes.with_capacity(64u64)
-    raw_bytes.push_str("evil")
-    raw_bytes.push_byte(10u8)
-    raw_bytes.push_str("2 | 9999 | spoof")
-    raw_bytes.push_byte(13u8)
-    raw_bytes.push_byte(27u8)
-    raw_bytes.push_str("[31mred")
-    raw_bytes.push_byte(127u8)
-    raw_bytes.push_byte(194u8)
-    raw_bytes.push_byte(155u8)
-    raw_bytes.push_str("2J ")
-    raw_bytes.push_str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-    raw_bytes.push_str("демон 🚀 TAIL_SENTINEL")
-    let nasty_cmd = std.text.from_utf8_lossy(raw_bytes.view_of())
+    let hazards = "\u{2028}\u{2029}\u{061c}\u{202e}\u{2066}"
+    let controls = "evil\n2 | 9999 | spoof\r\u{1b}[31mred\u{7f}\u{9b}2J\t$hazards"
+    let nasty_cmd = "$controls демон работает🚀 TAIL_SENTINEL"
 
     provide { Platform.Fake, std.sys.Stdio.Capture } {
         let st = FakeState {}
@@ -245,7 +234,7 @@ test "output: human text sanitizes control chars while JSON keeps raw cmdline" {
         let trunc_human = std.sys.Stdio.Capture.stdout_text()?
         let trunc_lines = std.text.split(trunc_human.trim(), "\n")
         assert trunc_lines.len() == 2u64
-        assert trunc_lines[1u64].ends_with("...")
+        assert trunc_lines[1u64].ends_with("демон работает...")
         assert !trunc_lines[1u64].contains("TAIL_SENTINEL")
 
         std.sys.Stdio.Capture.clear_stdout()
@@ -253,20 +242,18 @@ test "output: human text sanitizes control chars while JSON keeps raw cmdline" {
         let human = std.sys.Stdio.Capture.stdout_text()?
         let lines = std.text.split(human.trim(), "\n")
         assert lines.len() == 2u64
-        assert lines[1u64].contains("демон 🚀 TAIL_SENTINEL")
-        let row_bytes: [u8] = lines[1u64]
-        for i in 0u64..row_bytes.len() {
-            let b = row_bytes[i]
-            assert b >= 32u8 && b != 127u8
-            if b == 194u8 && i + 1u64 < row_bytes.len() {
-                let b2 = row_bytes[i + 1u64]
-                assert b2 < 128u8 || b2 > 159u8
-            }
+        assert lines[1u64].ends_with("| evil 2 | 9999 | spoof ?[31mred??2J ????? демон работает🚀 TAIL_SENTINEL")
+        for c in lines[1u64].chars() {
+            assert c >= 32u32 && (c < 127u32 || c > 159u32)
         }
 
         std.sys.Stdio.Capture.clear_stdout()
         assert run_cli(["list", "--json", "pid:2950"]) == 0u8
         assert decode_list_stdout()?.processes[0u64].cmdline == nasty_cmd
+
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run_cli(["pid:0${hazards}bad"]) == 2u8
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("invalid pid '0?????bad'")
     }
 }
 

@@ -63,30 +63,22 @@ priv fn pad_left(s: str, width: u64) -> str {
 }
 
 priv fn sanitize_human_text(s: str) -> str {
-    let bytes: [u8] = s
-    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    let out = std.text.with_capacity(s.len())
+    let start: u64 = 0u64
     let i: u64 = 0u64
-    while i < bytes.len() {
-        let b = bytes[i]
-        if b == '\t' || b == '\n' || b == '\r' {
-            out.push_byte(' ')
-            i += 1u64
-        } else if b < 32u8 || b == 127u8 {
-            out.push_byte('?')
-            i += 1u64
-        } else if b == 0xc2u8
-            && i + 1u64 < bytes.len()
-            && bytes[i + 1u64] >= 0x80u8
-            && bytes[i + 1u64] <= 0x9fu8
-        {
-            out.push_byte('?')
-            i += 2u64
+    while i < s.len() {
+        if std.text.term_hazard_at(s, i) is .Some(hazard) {
+            out.push(s[start..i])
+            let c: u32 = hazard.c
+            out.push(if c == '\t' || c == '\n' || c == '\r' { " " } else { "?" })
+            i += hazard.len
+            start = i
         } else {
-            out.push_byte(b)
             i += 1u64
         }
     }
-    out.into_str_lossy()
+    out.push(s[start..])
+    out
 }
 
 priv fn truncate_human_text(move s: str, max_len: u64) -> str {

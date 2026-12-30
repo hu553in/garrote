@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { BENCHMARK_DATA } from '../content/site-content';
 import {
   formatBuildLabel,
-  formatHyperfineCommand,
+  formatHyperfineSummary,
   formatMetric,
   formatMultiplier,
   normalizeBenchmarks,
@@ -196,7 +196,7 @@ describe('normalizeBenchmarks', () => {
 
     expect(renderBenchmarksMarkdown(data, BENCH_URL)).toStartWith('### Cold start');
     expect(data.machine?.runs).toBe(7);
-    expect(formatHyperfineCommand(data.machine)).toBe('hyperfine --warmup 5 --runs 7');
+    expect(formatHyperfineSummary(data.machine)).toBe('hyperfine (--warmup 5 --runs 7)');
     expect(formatBuildLabel(data.machine)).toBe('unknown');
 
     const timedCat = data.categories.find(cat => cat.id === 'cold-start');
@@ -321,7 +321,7 @@ describe('renderBenchmarksMarkdown', () => {
     expect(md).toContain('Blood v0.9.1');
     expect(md).toContain('Apple M4');
     expect(md).toContain('macOS 15.0 (arm64)');
-    expect(md).toContain('hyperfine 2.1.0 --warmup 3 --runs 25');
+    expect(md).toContain(' · hyperfine 2.1.0 (--warmup 3 --runs 25) · ');
     expect(md).toContain('make build-blood');
     expect(md).toContain('### Port discovery');
     expect(md).toContain('Baseline time');

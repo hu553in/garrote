@@ -1,14 +1,6 @@
 #!/usr/bin/env bun
 import { execFileSync } from 'node:child_process';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -38,6 +30,8 @@ interface BenchmarkRowOut {
 interface BenchRunConfig {
   garrotePath: string;
   garroteQuoted: string;
+  garroteSha256: string;
+  garroteVersion: string;
   bloodBin: string;
   warmup: number;
   runs: number;
@@ -263,9 +257,16 @@ async function measure(cfg: BenchRunConfig): Promise<void> {
 
 function writeResultsJson(cfg: BenchRunConfig): void {
   console.log(`==> 3/3 BINARY SIZE & writing ${cfg.outJson}`);
-  mkdirSync(path.dirname(cfg.outJson), { recursive: true });
   const { cpu, osVer } = detectHostEnv();
-  const binBytes = statSync(cfg.garrotePath).size;
+  const binBuffer = readFileSync(cfg.garrotePath);
+  const currentSha256 = Bun.SHA256.hash(binBuffer, 'hex');
+  if (currentSha256 !== cfg.garroteSha256) {
+    throw new Error(
+      `garrote binary changed during benchmark run (${cfg.garrotePath}): expected sha256 ${cfg.garroteSha256}, got ${currentSha256}`
+    );
+  }
+  const binBytes = binBuffer.byteLength;
+  mkdirSync(path.dirname(cfg.outJson), { recursive: true });
   const sizeLabel = cfg.builtByBench
     ? 'garrote'
     : `garrote (custom binary: ${path.basename(cfg.garrotePath)})`;
@@ -277,7 +278,7 @@ function writeResultsJson(cfg: BenchRunConfig): void {
       arch: os.machine(),
       cpu,
       ...(cfg.builtByBench ? { blood_version: cmdOut([cfg.bloodBin, '--version']) } : {}),
-      garrote_version: cmdOut([cfg.garrotePath, '--version']),
+      garrote_version: cfg.garroteVersion,
       hyperfine_version: cmdOut(['hyperfine', '--version']),
       built_by_bench: cfg.builtByBench,
       warmup: cfg.warmup,
@@ -295,6 +296,7 @@ function writeResultsJson(cfg: BenchRunConfig): void {
           name: sizeLabel,
           bytes: binBytes,
           mb: round3(binBytes / (1024 * 1024)),
+          sha256: currentSha256,
         },
       ],
     },
@@ -354,6 +356,8 @@ async function runBenchmarks(binaryArg?: string): Promise<number> {
     const cfg: BenchRunConfig = {
       garrotePath,
       garroteQuoted: shellQuote(garrotePath),
+      garroteSha256: Bun.SHA256.hash(readFileSync(garrotePath), 'hex'),
+      garroteVersion: cmdOut([garrotePath, '--version']),
       bloodBin,
       warmup,
       runs,

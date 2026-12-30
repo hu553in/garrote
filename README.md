@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/hu553in/garrote/actions/workflows/ci.yml/badge.svg)](https://github.com/hu553in/garrote/actions/workflows/ci.yml)
 [![Listed in Awesome Blood](https://img.shields.io/badge/Listed%20in-Awesome%20Blood-c81e32?style=flat-square)](https://techdev009.github.io/awesome-blood/)
+[![Listed on blood.so](https://blood.so/badges/hu553in--garrote.svg)](https://blood.so/project/hu553in--garrote/)
+[![Garrote project score on HOL](https://img.shields.io/endpoint?url=https%3A%2F%2Fhol.org%2Fapi%2Fregistry%2Fbadges%2Fblood%2Fawesome-garrote)](https://hol.org/registry/blood-lang/awesome-garrote)
 
 A native process and port killer for macOS and Linux, written in [Blood](https://blood-lang.org).
 Target a TCP port, PID, process name, command line, or regex.

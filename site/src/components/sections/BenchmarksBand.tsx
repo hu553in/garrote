@@ -6,7 +6,7 @@ import {
   type ComparisonRow,
   formatBuildLabel,
   formatBytesCount,
-  formatHyperfineCommand,
+  formatHyperfineSummary,
   formatMachineSummary,
   formatMachineTarget,
   formatMetric,
@@ -132,7 +132,7 @@ function BenchmarkComparisonTable({
       </table>
 
       <BenchmarkFootnote
-        note={isSize ? 'measured via bench/run.ts' : formatHyperfineCommand(BENCHMARK_DATA.machine)}
+        note={isSize ? 'measured via bench/run.ts' : formatHyperfineSummary(BENCHMARK_DATA.machine)}
       />
     </>
   );
@@ -230,7 +230,7 @@ function renderPayload(cat: BenchmarkCategory) {
           label={payload.label}
           stddevMs={payload.stddevMs}
           stats={stats}
-          footnote={formatHyperfineCommand(BENCHMARK_DATA.machine)}
+          footnote={formatHyperfineSummary(BENCHMARK_DATA.machine)}
         />
       );
     }

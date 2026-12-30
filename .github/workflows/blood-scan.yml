@@ -1,0 +1,42 @@
+name: Blood scan
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*.*.*'
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  pull-request:
+    if: github.event_name == 'pull_request'
+    concurrency: ${{ github.workflow }}-${{ github.ref }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - &checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: &scanner hashgraph-online/blood-scanner@68ef3256685bdd69a967fc1e27b074032d076ed8 # action-v0.16.1
+        with:
+          compare_with_base: true
+          pr_comment: true
+
+  report:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - *checkout
+      - uses: *scanner
+        with:
+          report_to_hol: true
