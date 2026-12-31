@@ -1,6 +1,6 @@
 namespace garrote
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 pub const JSON_CONTRACT_VERSION: u32 = 1u32
 pub const EXIT_OK: u8 = 0u8
 pub const EXIT_NOT_FOUND: u8 = 1u8

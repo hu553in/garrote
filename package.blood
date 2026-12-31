@@ -1,6 +1,6 @@
 Package {
     name: "garrote"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "garrote.main"
     src: "src"
     toolchain: "0.0.28"
