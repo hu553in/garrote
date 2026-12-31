@@ -42,7 +42,7 @@ foreach {command setup} {
         {'list' --po} {list --ports}
         {"list" --dr} {list --dr}
         {:3000 li} {:3000 li}
-        {:3000 'list' --po} {:3000 list --po}
+        {:3000 'list' --por} {:3000 list --por}
         {name:--signal T} {name:--signal T}
         {-9 li} {-9 li}
         {-- li} {-- li}
