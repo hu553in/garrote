@@ -1,0 +1,3 @@
+#!/bin/sh
+set -eu
+exec "${GARROTE_MUSL_CC:-clang}" -static-pie "$@"

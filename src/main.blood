@@ -149,6 +149,7 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { Platform, std.sys.Stdio } {
         .Ok(cmd) => match cmd {
             .Help => finalize_exit(.Ok, print_help()),
             .Version => finalize_exit(.Ok, print_version()),
+            .Completion(shell) => finalize_exit(.Ok, write_stdout_line(completion_script(shell))),
             .EmptyArgs => {
                 print_empty_args_usage()
                 EXIT_INVALID_ARGS

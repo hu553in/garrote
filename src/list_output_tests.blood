@@ -78,13 +78,14 @@ test "kill output: partial match, not_found with inaccessible hint, and -q quiet
     }
 
     provide { Platform.Fake, std.sys.Stdio.Capture } {
-        let st = FakeState { inaccessible_count: 14u32 }
+        let st = FakeState { os: .Linux, inaccessible_count: 14u32 }
         FakePlatformControl.set_state(move st)
 
         assert run_cli([":9999"]) == 1u8
         let err_out = std.sys.Stdio.Capture.stderr_text()?
         assert err_out.contains("14")
         assert err_out.contains("sudo")
+        assert !err_out.contains("may still be in use")
     }
 
     provide { Platform.Fake, std.sys.Stdio.Capture } {
@@ -95,6 +96,44 @@ test "kill output: partial match, not_found with inaccessible hint, and -q quiet
         assert run_cli(["-q", "903"]) == 0u8
         assert FakePlatformControl.alive_pids().len() == 0u64
         assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+test "macOS warns only about ports without a visible match" {
+    let cases: Vec<(Vec<str>, u8, bool)> = [
+        (["list", ":3000"], 1u8, true),
+        (["list", ":3000", "udp:9000"], 1u8, true),
+        (["--dry-run", "udp:9000"], 1u8, true),
+        (["list", "pid:901", "tcp:3000", "name:missing"], 0u8, true),
+        (["--dry-run", "port:8080", "name:missing"], 0u8, false),
+        (["list", "--json", ":3000"], 1u8, false),
+    ]
+    for (args, code, warn) in cases {
+        provide { Platform.Fake, std.sys.Stdio.Capture } {
+            let st = FakeState { os: .MacOs }
+            st.procs.push(mk_proc(901, 1, "web", "node web.js"))
+            st.ports.push(PortBinding { pid: 901, owner_uid: 501u32, local_port: 8080u16 })
+            FakePlatformControl.set_state(move st)
+
+            assert run_cli(args) == code
+            let err = std.sys.Stdio.Capture.stderr_text()?
+            assert err.contains("no visible match") == warn
+            assert err.contains("no matching process for 'name:missing'") == args.contains("name:missing")
+            assert err.contains("may still be in use") == warn
+            assert !err.contains("inaccessible")
+            assert !err.contains("sudo")
+        }
+    }
+
+    for (target, is_port) in [(":3000", true), ("name:missing", false)] {
+        provide { Platform.Fake, std.sys.Stdio.Capture } {
+            FakePlatformControl.set_state(FakeState { os: .MacOs, inaccessible_count: 2u32 })
+            assert run_cli(["list", target.clone()]) == 1u8
+            let err = std.sys.Stdio.Capture.stderr_text()?
+            assert err.contains("2 processes inaccessible")
+            assert err.contains("may still be in use") == is_port
+            assert err.contains("sudo") == !is_port
+        }
     }
 }
 

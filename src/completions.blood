@@ -1,0 +1,197 @@
+namespace garrote
+
+priv const SIGNAL_VALUES: str = "INT TERM KILL HUP QUIT USR1 USR2"
+priv const TIMEOUT_VALUES: str = "100ms 500ms 1s 1.5s 4s 1m 1h"
+priv const SHELL_VALUES: str = "bash zsh fish"
+
+priv fn builtin_flags() -> Vec<CliFlag> {
+    [
+        CliFlag { long: "help", short: "h" },
+        CliFlag { long: "version", short: "V" },
+        CliFlag { long: "completions", value_name: "SHELL" },
+    ]
+}
+
+priv fn flag_words(flags: Vec<CliFlag>) -> Vec<str> {
+    let words: Vec<str> = []
+    for f in flags {
+        words.push("--${f.long}")
+        if !f.short.is_empty() {
+            words.push("-${f.short}")
+        }
+    }
+    words
+}
+
+priv fn short_flags(flags: Vec<CliFlag>) -> str {
+    std.text.join([f.short.clone() for f in flags if f.value_name.is_empty()], "")
+}
+
+priv fn completion_script(shell: cli.Shell) -> str {
+    let shared = flag_words(shared_flags())
+    let common = std.text.join(shared, " ")
+    let shorts = short_flags(shared_flags())
+    let cluster = "$shorts${short_flags(kill_flags())}"
+    let value_flag = "^(--signal|--timeout|--completions|-[$cluster]*s)$"
+    let end_flag = "^(--|--help|--help-all|--version|--completions=.*|-[$cluster]*[hV].*)$"
+    if shell is .Fish {
+        return fish_completions(common, shorts, value_flag, end_flag)
+    }
+
+    let (begin, finish) = if shell is .Bash {
+        ("""
+            _garrote_complete() {
+                COMPREPLY=()
+                local line="$${COMP_LINE:0:COMP_POINT}" part cur=''
+                local -a before=()
+                line=$${line#*"$${COMP_WORDS[0]}"}
+                for part in "$${COMP_WORDS[@]:1:COMP_CWORD-1}"; do
+                    cur+=$$part
+                    line=$${line#*"$$part"}
+                    if [[ $$line == [[:space:]]* ]]; then
+                        before+=("$$cur")
+                        cur=''
+                    fi
+                done
+                cur+=$${COMP_WORDS[COMP_CWORD]}
+            """, """
+                if [[ $$prefix == *= && $${COMP_WORDBREAKS-=} == *=* ]]; then
+                    cur=$${cur#*=}
+                    prefix=''
+                fi
+                for word in "$${choices[@]}"; do
+                    [[ $$prefix$$word == "$$cur"* ]] && COMPREPLY+=("$$prefix$$word")
+                done
+                return 0
+            }
+            complete -F _garrote_complete garrote
+            """)
+    } else {
+        ("""
+            #compdef garrote
+            _garrote_complete() {
+                emulate -L zsh
+                local cur="$$PREFIX"
+                local -a before=("$${words[@]:1:$((CURRENT-2))}")
+            """, """
+                compadd -- "$${choices[@]/#/$$prefix}"
+            }
+            if (( $$+compstate )) && [[ $$ZSH_EVAL_CONTEXT == *:loadautofunc || $$ZSH_EVAL_CONTEXT == *:shfunc ]]; then
+                _garrote_complete
+            elif (( $${+functions[compdef]} )); then
+                compdef _garrote_complete garrote
+            fi
+            """)
+    }
+
+    let builtin = std.text.join(flag_words(builtin_flags()), " ")
+    let kill = std.text.join(flag_words(kill_flags()), " ")
+    let list = std.text.join(flag_words(list_flags()), " ")
+    """
+        $begin
+            local mode=root word prev='' prefix=''
+            local value_flag='$value_flag' end_flag='$end_flag'
+            local -a choices
+            for word in "$${before[@]:0}"; do
+                case $$word in \\'*\\'|\\"*\\") word=$${word:1:$${#word}-2} ;; esac
+                [[ $$word =~ $$end_flag || $$prev == --completions ]] && return 0
+                [[ $$word == -* && $$prev =~ $$value_flag ]] && return 0
+                prev=$$word
+                [[ $$mode == root ]] || continue
+                case $$word in
+                    list) mode=list ;;
+                    ${std.text.join(shared, "|")}) ;;
+                    *) [[ $$word =~ ^-[$shorts]+$ ]] || mode=kill ;;
+                esac
+            done
+
+            [[ $$cur == -* && $$prev =~ $$value_flag ]] && return 0
+            case $$cur in
+                --signal=*|--timeout=*|--completions=*)
+                    prev=$${cur%%=*}
+                    prefix=$$prev= ;;
+                *)
+                    if [[ $$cur =~ ^-[$cluster]*s.+$ ]]; then
+                        prev=-s
+                        prefix=$${cur%%s*}s
+                    fi ;;
+            esac
+
+            if [[ $$prev == --completions ]]; then
+                choices=($SHELL_VALUES)
+            elif [[ $$prev == --timeout ]]; then
+                [[ $$mode == list ]] && return 0
+                choices=($TIMEOUT_VALUES)
+            elif [[ $$prev == --signal || $$prev =~ ^-[$cluster]*s$ ]]; then
+                [[ $$mode == list ]] && return 0
+                choices=($SIGNAL_VALUES)
+            else
+                choices=($common $builtin)
+                if [[ $$mode == list ]]; then
+                    choices+=($list)
+                else
+                    choices+=($kill)
+                    [[ $$mode == root ]] && choices+=(list)
+                fi
+            fi
+        $finish
+        """
+}
+
+priv fn fish_completions(shared: str, shorts: str, value_flag: str, end_flag: str) -> str {
+    let out = """
+        function __garrote_mode
+            set -l words (commandline -opc)
+            set -e words[1]
+            set -l mode root
+            set -l prev ''
+            for word in $$words
+                test $$mode = shell; and return 1
+                string match -qr -- '$end_flag' "$$word"; and return 1
+                if string match -q -- '-*' "$$word"; and string match -qr -- '$value_flag' "$$prev"
+                    return 1
+                end
+                set prev "$$word"
+                if test "$$word" = --completions
+                    set mode shell
+                    continue
+                end
+                test $$mode = root; or continue
+                switch "$$word"
+                    case list
+                        set mode list
+                    case $shared
+                        continue
+                    case '*'
+                        string match -qr -- '^-[${shorts}]+$' "$$word"; or set mode kill
+                end
+            end
+            if string match -qr -- '$value_flag' "$$prev"; and commandline -ct | string match -q -- '-*'
+                return 1
+            end
+            contains -- $$mode $$argv
+        end
+        complete -c garrote -f
+        complete -c garrote -n '__garrote_mode root' -a list
+        """
+    for (modes, flags) in [
+        ("root kill list", shared_flags()),
+        ("root kill list shell", builtin_flags()),
+        ("root kill", kill_flags()),
+        ("list", list_flags()),
+    ] {
+        for f in flags {
+            out.push("\ncomplete -c garrote -n '__garrote_mode $modes' -l ${f.long}")
+            if !f.short.is_empty() {
+                out.push(" -s ${f.short}")
+            }
+            match f.long {
+                "completions" => out.push(" -x -a '$SHELL_VALUES'"),
+                "signal" => out.push(" -x -a '$SIGNAL_VALUES'"),
+                "timeout" => out.push(" -x -a '$TIMEOUT_VALUES'"),
+                _ => (),
+            }
+        }
+    }
+    out
+}

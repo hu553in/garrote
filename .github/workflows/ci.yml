@@ -67,11 +67,11 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: site/package.json
-      - name: Install Clang, compiler-rt, lld, and cppcheck on Linux
+      - name: Install Linux build and test dependencies
         if: matrix.os == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang libclang-rt-dev lld cppcheck
+          sudo apt-get install -y --no-install-recommends clang libclang-rt-dev lld cppcheck gcc musl-dev expect zsh fish
           echo "BLOOD_CC=/usr/bin/clang" >> "$GITHUB_ENV"
           /usr/bin/clang --version
           ld.lld --version
@@ -100,7 +100,25 @@ jobs:
           restore-keys: |
             blood|${{ runner.os }}|
       - run: make install-blood-deps
-      - run: make check-blood check-c test-blood test-e2e
+      - env:
+          MUSL: ${{ matrix.os == 'linux' && '1' || '' }}
+        run: make check-blood check-c test-blood test-e2e
+      - name: Verify static PIE binary on Linux
+        if: matrix.os == 'linux'
+        run: |
+          elf="$(readelf -hlWd ./garrote)"
+          grep -E 'Type: +DYN' <<< "$elf"
+          grep -E 'FLAGS_1.*PIE' <<< "$elf"
+          if grep -E 'INTERP|NEEDED' <<< "$elf"; then
+            echo "error: ./garrote requires a dynamic loader or shared libraries" >&2
+            exit 1
+          fi
+      - name: Test shell completions
+        if: matrix.os == 'linux'
+        run: |
+          tmpdir="$(mktemp -d)"
+          trap 'rm -rf "$tmpdir"' EXIT
+          expect tests/completions.exp "$tmpdir"
       - name: Verify release binary and package archive
         if: github.ref_type == 'tag'
         env:
@@ -291,10 +309,14 @@ jobs:
 
             def install
               bin.install "garrote"
+              generate_completions_from_executable(bin/"garrote", "--completions")
             end
 
             test do
               assert_match version.to_s, shell_output("#{bin}/garrote --version")
+              assert_path_exists bash_completion/"garrote"
+              assert_path_exists zsh_completion/"_garrote"
+              assert_path_exists fish_completion/"garrote.fish"
             end
           end
           EOF

@@ -319,6 +319,7 @@ pub struct ListOpts {
 pub enum Command {
     Help,
     Version,
+    Completion(cli.Shell),
     EmptyArgs,
     List(ListOpts),
     Kill(KillOpts),

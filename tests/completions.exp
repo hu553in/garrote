@@ -1,0 +1,81 @@
+set timeout 6
+set env(HOME) [file normalize [lindex $argv 0]]
+set env(XDG_CONFIG_HOME) $env(HOME)
+set env(INPUTRC) /dev/null
+set env(TERM) xterm
+
+foreach {shell file} {bash garrote.bash zsh _garrote fish garrote.fish} {
+    exec ./garrote --completions $shell > $env(HOME)/$file
+}
+
+cd $env(HOME)
+close [open lib-file {WRONLY CREAT EXCL}]
+set recorder [open garrote {WRONLY CREAT EXCL}]
+puts $recorder {#!/bin/sh
+printf 'args<%s>\n' "$*"}
+close $recorder
+file attributes garrote -permissions 0755
+set env(PATH) "$env(HOME):/usr/bin:/bin:$env(PATH)"
+
+log_user 0
+foreach {command setup} {
+    {bash --noprofile --norc -i} {set -u; source garrote.bash}
+    {zsh -fi} {fpath=($HOME $fpath); autoload -Uz compinit; compinit -D -u}
+    {zsh -fi} {autoload -Uz compinit; compinit -D -u; compdef -d garrote; setopt KSH_ARRAYS; source _garrote}
+    {zsh -fi} {
+        autoload -Uz compinit; compinit -D -u
+        _lazy() { unfunction _lazy; source _garrote; "${_comps[garrote]}"; }
+        compdef _lazy garrote
+    }
+    {fish --no-config -i} {source garrote.fish}
+} {
+    spawn {*}$command
+    send -- "[string trim $setup] && garrote --version\r"
+    expect {
+        args<--version> {}
+        timeout {error "$command failed to start"}
+    }
+    foreach {input expected} {
+        {li} {list}
+        {--json li} {--json list}
+        {list --po} {list --ports}
+        {'list' --po} {list --ports}
+        {"list" --dr} {list --dr}
+        {:3000 li} {:3000 li}
+        {:3000 'list' --po} {:3000 list --po}
+        {name:--signal T} {name:--signal T}
+        {-9 li} {-9 li}
+        {-- li} {-- li}
+        {'--' --dr} {-- --dr}
+        {--help-all --dr} {--help-all --dr}
+        {-th --dr} {-th --dr}
+        {-tV --dr} {-tV --dr}
+        {-ht --dr} {-ht --dr}
+        {:3000 --dr} {:3000 --dry-run}
+        {list --dr} {list --dr}
+        {--bleed=--j} {--bleed=--j}
+        {-s T} {-s TERM}
+        {-tsQ} {-tsQUIT}
+        {-shup --dr} {-shup --dry-run}
+        {-s --timeout 50} {-s --timeout 50}
+        {-s --signal=H} {-s --signal=H}
+        {--completions --he} {--completions --he}
+        {--signal=H} {--signal=HUP}
+        {--timeout 50} {--timeout 500ms}
+        {--completions z} {--completions zsh}
+        {--completions zsh --dr} {--completions zsh --dr}
+    } {
+        send -- "garrote $input\t\r"
+        expect {
+            -re {args<([^>\r\n]*)>\r+\n} {
+                set actual $expect_out(1,string)
+                if {$actual ne $expected} {error "$command Tab on '$input' gave '$actual', expected '$expected'"}
+            }
+            timeout {error "$command timed out on '$input'"}
+            eof {error "$command quit on '$input'"}
+        }
+    }
+    send -- "exit\r"
+    expect eof
+    puts "[lindex $command 0] completions passed"
+}

@@ -28,8 +28,8 @@ $ garrote --dry-run --json :3000 :8080
 
 ## Install
 
-Garrote is pre-alpha. Expect bugs. Prebuilt binaries support macOS 15+ on Apple silicon and Linux
-(x86-64 or arm64) with glibc 2.36+.
+Garrote is pre-alpha. Expect bugs. Prebuilt binaries support macOS 15+ on Apple silicon and Linux on
+x86-64 and arm64. Linux binaries link musl statically and run on Alpine without glibc.
 
 ### Homebrew
 
@@ -65,6 +65,32 @@ make build-blood
 Use `./garrote` in this directory or copy the binary to a directory on your `PATH` to run `garrote`
 from anywhere.
 
+To build the static Linux release binary, install `musl-dev` and `gcc` on Ubuntu and run
+`make build-blood MUSL=1`.
+
+### Shell completions
+
+Homebrew installs completions for Bash, Zsh, and Fish. If you installed Garrote another way,
+generate the script for your shell.
+
+```sh
+# Bash
+garrote --completions bash > ~/.garrote.bash
+
+# Zsh
+mkdir -p ~/.zfunc
+garrote --completions zsh > ~/.zfunc/_garrote
+
+# Fish
+mkdir -p ~/.config/fish/completions
+garrote --completions fish > ~/.config/fish/completions/garrote.fish
+```
+
+For Bash, add `source ~/.garrote.bash` to `~/.bashrc` or your login profile (usually
+`~/.bash_profile`). For Zsh, put `fpath=(~/.zfunc $fpath)` in `~/.zshrc` before `compinit` runs. If
+your setup doesn't run `compinit`, add `autoload -Uz compinit && compinit` after the `fpath` line.
+Fish loads the script automatically. Restart your shell.
+
 ## Usage
 
 ```bash
@@ -93,6 +119,10 @@ garrote -s HUP pid:12345               # send SIGHUP to a PID (e.g. nginx master
 Port targets match the local end of a socket. Use `--include-connected` with an explicit TCP target
 to match `ESTABLISHED` and `CLOSE_WAIT` sockets too. This works for both listing and stopping
 processes. On its own, `garrote list --ports` shows TCP listeners.
+
+On macOS, a port can still be in use when Garrote cannot inspect its owner. On Linux, port lookups
+stay in Garrote's network namespace. If Docker maps host port `8080` to container port `3000`, run
+`garrote list :3000` inside the container to find the server.
 
 ### Exit codes
 

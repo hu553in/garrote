@@ -85,19 +85,28 @@ make build-blood
 
 Use \`./garrote\` in this directory or copy the binary to a directory on your \`PATH\` to run \`garrote\` from anywhere.
 
+For a static Linux release build on Ubuntu, install \`musl-dev\` and \`gcc\` and run \`make build-blood MUSL=1\`.
+
+### Shell completions
+
+Homebrew installs completions for Bash, Zsh, and Fish. With other install methods, \`garrote --completions\` writes the script for the specified shell to stdout. See the [shell setup instructions](${SITE_META.repoUrl}#shell-completions).
+
 ## CLI grammar
 
 \`\`\`text
 garrote [KILL_FLAGS] [--] <TARGET>...
 garrote list [LIST_FLAGS] [--] [TARGET]...
+garrote --completions bash|zsh|fish
 garrote -h | --help | -V | --version
 \`\`\`
 
-\`list\` is parsed as a subcommand in the first positional argument unless preceded by \`--\`. Use \`garrote -- list\`, \`garrote -9 -- list\`, or \`garrote name:list\` to pass \`list\` as a name substring target instead of invoking the \`list\` subcommand.
+Garrote parses \`list\` as a subcommand in the first positional argument unless preceded by \`--\`. After another target or \`--\`, \`list\` matches process names by default and full command lines with \`--full\`. Use \`garrote -- list\`, \`garrote -9 -- list\`, or \`garrote name:list\` to target that name explicitly.
 
 ### Target resolution
 
 Garrote counts each eligible process once by \`(pid, start_token)\` before \`--tree\` adds descendants. Port targets always refer to the local end of a socket.
+
+On macOS, a port with no visible match may belong to a process Garrote cannot inspect. On Linux, Garrote searches sockets in its own network namespace, even as root. If Docker maps host port \`8080\` to container port \`3000\`, run \`garrote list :3000\` inside the container. A host lookup for \`:8080\` may find a proxy or no listener.
 
 When stopping processes, Garrote asks for confirmation if a name, command line, or regex matches several eligible processes. With \`udp:<port>\` or \`--include-connected\`, it asks if the entire command matches more than one eligible process directly. Plain TCP targets can stop multiple listeners without prompting.
 

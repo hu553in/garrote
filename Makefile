@@ -7,7 +7,7 @@ C_COMPILER ?= clang
 CLANG_FORMAT ?= clang-format
 CPPCHECK ?= cppcheck
 RELEASE_IT := bunx --minimum-release-age 3d release-it
-SHELL_FILES := install.sh assets/demo.sh
+SHELL_FILES := install.sh assets/demo.sh scripts/musl-clang
 C_FORMAT_FILES := c/macos_proc.c tests/fixtures/sleeper.c
 C_CHECK_FILES := tests/fixtures/sleeper.c
 C_FLAGS := -std=c11 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wdouble-promotion -Wformat=2 -Wundef \
@@ -113,9 +113,15 @@ test-site:
 .PHONY: test
 test: test-blood test-site
 
+BLOOD_BUILD_FLAGS := --release --opt=z --lto=full
+ifeq ($(MUSL),1)
+BLOOD_BUILD_ENV := GARROTE_MUSL_CC="$(or $(BLOOD_CC),$(C_COMPILER))" BLOOD_CC="$(CURDIR)/scripts/musl-clang"
+BLOOD_BUILD_FLAGS += --target $(shell uname -m)-unknown-linux-musl
+endif
+
 .PHONY: build-blood
 build-blood:
-	BLOOD_CPU=generic "$(BLOOD)" build garrote.main --release --opt=z --lto=full -o ./garrote
+	BLOOD_CPU=generic $(BLOOD_BUILD_ENV) "$(BLOOD)" build garrote.main $(BLOOD_BUILD_FLAGS) -o ./garrote
 
 .PHONY: build-site
 build-site:

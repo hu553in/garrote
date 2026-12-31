@@ -19,6 +19,40 @@ test "cli help and version short aliases" {
     assert parse_args(["-V"])? == .Version
 }
 
+test "cli completions choose the requested shell and report bad values as JSON" {
+    assert parse_args(["--completions", "bash"])? == .Completion(.Bash)
+    assert parse_args(["--completions=zsh"])? == .Completion(.Zsh)
+    assert parse_args(["--json", "--completions=fish"])? == .Completion(.Fish)
+    assert_cli_err(["--completions"])
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        assert run_cli(["--json", "--completions", "zsh"]) == EXIT_OK
+        assert std.sys.Stdio.Capture.stdout_text()?.starts_with("#compdef garrote\n")
+        assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["--json", "--completions", "unknown"]) == EXIT_INVALID_ARGS
+        let err = std.json.decode<ErrorReportJson>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert err.status == "invalid_args"
+        assert err.error.contains("unknown")
+    }
+}
+
+test "cli keeps bare completions and escaped --completions as targets" {
+    let targets: Vec<(Vec<str>, str)> = [
+        (["completions", "bash"], "completions"),
+        (["--", "--completions", "bash"], "--completions"),
+    ]
+    for (args, name) in targets {
+        if parse_args(args)? is .Kill(opts) {
+            assert opts.targets.len() == 2u64
+            assert opts.targets[0u64].target == .Name(name.clone())
+            assert opts.targets[1u64].target == .Name("bash")
+        } else {
+            assert false
+        }
+    }
+}
+
 test "cli list disambiguation and double-dash escape" {
     let c2 = parse_args(["--json", "list", ":3000"])?
     if c2 is .List(opts) {
@@ -228,13 +262,6 @@ test "cli conflicts, unsupported flags, invalid pid/port/regex, json prescan" {
     assert_cli_err(["port:+3000"])
     assert_cli_err(["/[unclosed/"])
     assert_cli_err(["re:[unclosed"])
-
-    if expect_err(["--json", "--completions=bash"]) is .Some(err) {
-        assert err.json
-        assert err.message == "unsupported option '--completions'"
-    } else {
-        assert false
-    }
 
     if expect_err(["--json"]) is .Some(err) {
         assert err.json

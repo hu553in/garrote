@@ -4,7 +4,6 @@ priv struct GarroteCliSpec {
     spec: cli.Spec
     kill_cmd: cli.CmdId
     list_cmd: cli.CmdId
-    json_arg: cli.ArgId
 }
 
 priv struct ParseMsg {
@@ -15,74 +14,71 @@ priv fn parse_fail(msg: str) -> ParseMsg {
     ParseMsg { message: msg.clone() }
 }
 
+priv struct CliFlag {
+    long: str
+    short: str = ""
+    value_name: str = ""
+    opts: cli.ArgOptions = cli.ArgOptions {}
+}
+
+priv fn shared_flags() -> Vec<CliFlag> {
+    [
+        CliFlag { long: "json", opts: cli.ArgOptions { prescan: true } },
+        CliFlag { long: "tree", short: "t" },
+        CliFlag { long: "full", short: "f" },
+        CliFlag { long: "include-connected" },
+    ]
+}
+
+priv fn kill_flags() -> Vec<CliFlag> {
+    [
+        CliFlag { long: "bleed", opts: cli.ArgOptions { conflicts: ["force", "signal"] } },
+        CliFlag { long: "force", short: "9", opts: cli.ArgOptions { conflicts: ["bleed", "signal", "timeout"] } },
+        CliFlag {
+            long: "signal", short: "s", value_name: "SIG",
+            opts: cli.ArgOptions { conflicts: ["bleed", "force", "timeout"], allow_hyphen_values: true },
+        },
+        CliFlag { long: "timeout", value_name: "DUR", opts: cli.ArgOptions { conflicts: ["force", "signal"] } },
+        CliFlag { long: "yes", short: "y", opts: cli.ArgOptions { conflicts: ["interactive"] } },
+        CliFlag { long: "interactive", short: "i", opts: cli.ArgOptions { conflicts: ["yes"] } },
+        CliFlag { long: "dry-run", short: "n" },
+        CliFlag { long: "quiet", short: "q" },
+    ]
+}
+
+priv fn list_flags() -> Vec<CliFlag> {
+    [CliFlag { long: "ports" }]
+}
+
+priv fn add_flags(mut spec: cli.Spec, cmd: cli.CmdId, move flags: Vec<CliFlag>) {
+    for f in move flags {
+        let field = f.long.replace("-", "_")
+        let (kind, role): (cli.Kind, cli.ArgRole) = if f.value_name.is_empty() {
+            (.Flag, .Flag { short: f.short, long: f.long })
+        } else {
+            (.Maybe, .Option { short: f.short, long: f.long, value_name: f.value_name })
+        }
+        let _ = cli.arg(mut spec, cmd, move field, kind, cli.Attrs { role: role, opts: f.opts })
+    }
+}
+
 priv fn build_cli_spec() -> GarroteCliSpec {
     let spec = cli.root("garrote", "")
     spec.version = VERSION
     spec.error_style = .Compact { prefix: "" }
-
-    let json_arg = cli.arg(mut spec, cli.ROOT_CMD, "json", .Flag, cli.Attrs {
-        role: .Flag { long: "json" },
-        opts: cli.ArgOptions { prescan: true },
-    })
-    let _ = cli.arg(mut spec, cli.ROOT_CMD, "tree", .Flag, cli.Attrs {
-        role: .Flag { short: "t", long: "tree" },
-    })
-    let _ = cli.arg(mut spec, cli.ROOT_CMD, "full", .Flag, cli.Attrs {
-        role: .Flag { short: "f", long: "full" },
-    })
-    let _ = cli.arg(mut spec, cli.ROOT_CMD, "include_connected", .Flag, cli.Attrs {
-        role: .Flag { long: "include-connected" },
-    })
+    add_flags(mut spec, cli.ROOT_CMD, shared_flags())
 
     let kill_cmd = cli.default_sub(mut spec, cli.ROOT_CMD, "")
-    let _ = cli.arg(mut spec, kill_cmd, "bleed", .Flag, cli.Attrs {
-        role: .Flag { long: "bleed" },
-        opts: cli.ArgOptions { conflicts: ["force", "signal"] },
-    })
-    let _ = cli.arg(mut spec, kill_cmd, "force", .Flag, cli.Attrs {
-        role: .Flag { short: "9", long: "force" },
-        opts: cli.ArgOptions { conflicts: ["bleed", "signal", "timeout"] },
-    })
-    let _ = cli.arg(mut spec, kill_cmd, "signal", .Maybe, cli.Attrs {
-        role: .Option { short: "s", long: "signal", value_name: "SIG" },
-        opts: cli.ArgOptions { conflicts: ["bleed", "force", "timeout"], allow_hyphen_values: true },
-    })
-    let _ = cli.arg(mut spec, kill_cmd, "timeout", .Maybe, cli.Attrs {
-        role: .Option { long: "timeout", value_name: "DUR" },
-        opts: cli.ArgOptions { conflicts: ["force", "signal"] },
-    })
-    let _ = cli.arg(mut spec, kill_cmd, "yes", .Flag, cli.Attrs {
-        role: .Flag { short: "y", long: "yes" },
-        opts: cli.ArgOptions { conflicts: ["interactive"] },
-    })
-    let _ = cli.arg(mut spec, kill_cmd, "interactive", .Flag, cli.Attrs {
-        role: .Flag { short: "i", long: "interactive" },
-        opts: cli.ArgOptions { conflicts: ["yes"] },
-    })
-    let _ = cli.arg(mut spec, kill_cmd, "dry_run", .Flag, cli.Attrs {
-        role: .Flag { short: "n", long: "dry-run" },
-    })
-    let _ = cli.arg(mut spec, kill_cmd, "quiet", .Flag, cli.Attrs {
-        role: .Flag { short: "q", long: "quiet" },
-    })
-    let _ = cli.arg(mut spec, kill_cmd, "targets", .Many, cli.Attrs {
-        role: .Positional { value_name: "TARGET" },
-    })
-
+    add_flags(mut spec, kill_cmd, kill_flags())
     let list_cmd = cli.sub(mut spec, cli.ROOT_CMD, "list", "")
-    let _ = cli.arg(mut spec, list_cmd, "ports", .Flag, cli.Attrs {
-        role: .Flag { long: "ports" },
-    })
-    let _ = cli.arg(mut spec, list_cmd, "targets", .Many, cli.Attrs {
-        role: .Positional { value_name: "TARGET" },
-    })
-
-    GarroteCliSpec {
-        spec: spec,
-        kill_cmd: kill_cmd,
-        list_cmd: list_cmd,
-        json_arg: json_arg,
+    add_flags(mut spec, list_cmd, list_flags())
+    for cmd in [kill_cmd, list_cmd] {
+        let _ = cli.arg(mut spec, cmd, "targets", .Many, cli.Attrs {
+            role: .Positional { value_name: "TARGET" },
+        })
     }
+
+    GarroteCliSpec { spec: spec, kill_cmd: kill_cmd, list_cmd: list_cmd }
 }
 
 priv fn max_timeout_err(raw: view str) -> ParseMsg {
@@ -334,17 +330,14 @@ pub fn parse_args(args: Vec<str>) -> Command fails { CliError } {
     }
     let cfg = build_cli_spec()
     let pre_hits = cli.prescan(cfg.spec, args.view_of())
-    let want_json = pre_hits.any { h => h.arg == cfg.json_arg }
+    let want_json = pre_hits.any { h => cfg.spec.field(h.arg) == "json" }
 
     let m = try {
         cli.matches(move cfg.spec, args)?
     } catch {
         cli.Usage { kind: .Help { .. }, .. } => return .Help,
         cli.Usage { kind: .Version, .. } => return .Version,
-        cli.Usage { kind: .Completion { .. }, .. } => fail CliError {
-            message: "unsupported option '--completions'",
-            json: want_json,
-        },
+        cli.Usage { kind: .Completion { shell }, .. } => return .Completion(shell),
         cli.Usage { message, .. } => fail CliError {
             message: format_cli_usage_error(message),
             json: want_json,

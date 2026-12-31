@@ -172,6 +172,7 @@ pub fn print_help() -> bool needs { std.sys.Stdio } {
         USAGE:
           garrote [KILL_FLAGS] [--] <TARGET>...
           garrote list [LIST_FLAGS] [--] [TARGET]...
+          garrote --completions <bash|zsh|fish>
           garrote -h | --help | -V | --version
 
         TARGETS:
@@ -280,8 +281,9 @@ priv fn parse_selection(line: str, count: u64) -> Option<PromptDecision> {
     .Some(.Selected(selected))
 }
 
-priv fn emit_confirmation_warnings(plan: ResolvedPlan, connected_ports: [u16]) needs { std.sys.Stdio } {
-    emit_warnings(plan.skipped, plan.unmatched, plan.hidden_ports, connected_ports, true)
+priv fn emit_confirmation_warnings(plan: ResolvedPlan, opts: KillOpts) needs { Platform, std.sys.Stdio } {
+    emit_warnings(plan.skipped, plan.hidden_ports, opts.extra_ports.connected.view_of())
+    emit_unmatched(plan.unmatched, opts.targets, .NeedsConfirmation, plan.inaccessible_count)
     for r in plan.pre_results {
         if r.outcome.is_error() {
             emit_error_result(r)
@@ -298,7 +300,7 @@ priv fn kill_action(policy: KillPolicy) -> str {
 }
 
 pub fn prompt_confirmation(plan: ResolvedPlan, opts: KillOpts) -> PromptDecision needs { Platform, std.sys.Stdio } {
-    emit_confirmation_warnings(plan, opts.extra_ports.connected.view_of())
+    emit_confirmation_warnings(plan, opts)
     let count = plan.targets.len()
     if !write_stdout(format_candidate_table(plan.targets, opts.full)) {
         return .Failed
@@ -349,10 +351,8 @@ pub fn prompt_confirmation(plan: ResolvedPlan, opts: KillOpts) -> PromptDecision
 
 priv fn emit_warnings(
     skipped: Vec<SkippedJson>,
-    unmatched: Vec<str>,
     hidden_ports: Vec<HiddenPortJson>,
     connected_ports: [u16],
-    show_unmatched: bool,
 ) needs { std.sys.Stdio } {
     for sk in skipped {
         let safe_name = sanitize_human_text(sk.name)
@@ -365,11 +365,42 @@ priv fn emit_warnings(
             write_stderr_line("port ${hp.proto}:${hp.port} is in use (uid=${hp.owner_uid}), PID hidden. ${hp.hint}")
         }
     }
-    if show_unmatched {
-        for u in unmatched {
-            let safe_u = sanitize_human_text(u)
-            write_stderr_line("warning: no matching process for '$safe_u'")
+}
+
+priv fn emit_unmatched(
+    unmatched: Vec<str>,
+    targets: Vec<TargetSpec>,
+    status: ReportStatus,
+    inaccessible_count: u32,
+) needs { Platform, std.sys.Stdio } {
+    let macos_ports: Set<str> = Set.new()
+    if !unmatched.is_empty() && Platform.target_os() == .MacOs {
+        for t in targets {
+            if t.target is .Port(_) {
+                let _ = macos_ports.insert(t.raw.clone())
+            }
         }
+    }
+    let missing_port = !macos_ports.is_empty() && unmatched.any({ u => macos_ports.contains(u) })
+    let not_found = status == .NotFound
+    if not_found && unmatched.len() != 1u64 {
+        let message = if missing_port { "no visible matches" } else { "no matching processes found" }
+        write_stderr_line("garrote: $message")
+    } else {
+        let prefix = if not_found { "garrote" } else { "warning" }
+        for u in unmatched {
+            let message = if macos_ports.contains(u) { "no visible match" } else { "no matching process" }
+            let safe_u = sanitize_human_text(u)
+            write_stderr_line("$prefix: $message for '$safe_u'")
+        }
+    }
+    if not_found && inaccessible_count > 0u32 {
+        let noun = if inaccessible_count == 1u32 { "process" } else { "processes" }
+        let retry = if missing_port { "" } else { " Retry with sudo." }
+        write_stderr_line("hint: $inaccessible_count $noun inaccessible.$retry")
+    }
+    if missing_port {
+        write_stderr_line("hint: an unmatched port may still be in use by a process Garrote can't inspect.")
     }
 }
 
@@ -382,33 +413,12 @@ priv fn emit_error_result(r: KillResultJson) needs { std.sys.Stdio } {
     write_stderr_line("garrote: $msg")
 }
 
-priv fn emit_inaccessible_hint(inaccessible_count: u32) needs { std.sys.Stdio } {
-    if inaccessible_count > 0u32 {
-        let noun = if inaccessible_count == 1u32 { "process" } else { "processes" }
-        write_stderr_line("hint: $inaccessible_count $noun inaccessible. Retry with sudo.")
-    }
-}
-
-priv fn emit_kill_human(report: KillReportJson, opts: KillOpts) -> bool needs { std.sys.Stdio } {
+priv fn emit_kill_human(report: KillReportJson, opts: KillOpts) -> bool needs { Platform, std.sys.Stdio } {
     let quiet = opts.quiet
     let full = opts.full
-    let is_not_found = report.status == .NotFound
-    emit_warnings(
-        report.skipped,
-        report.unmatched,
-        report.hidden_ports,
-        opts.extra_ports.connected.view_of(),
-        !is_not_found,
-    )
-
-    if is_not_found {
-        if report.unmatched.len() == 1u64 {
-            let safe_u = sanitize_human_text(report.unmatched[0u64])
-            write_stderr_line("garrote: no matching process for '$safe_u'")
-        } else {
-            write_stderr_line("garrote: no matching processes found")
-        }
-        emit_inaccessible_hint(report.inaccessible_count)
+    emit_warnings(report.skipped, report.hidden_ports, opts.extra_ports.connected.view_of())
+    emit_unmatched(report.unmatched, opts.targets, report.status, report.inaccessible_count)
+    if report.status == .NotFound {
         return true
     }
 
@@ -465,7 +475,7 @@ priv fn emit_kill_human(report: KillReportJson, opts: KillOpts) -> bool needs { 
     ok
 }
 
-pub fn emit_kill_report(report: KillReportJson, opts: KillOpts) -> bool needs { std.sys.Stdio } {
+pub fn emit_kill_report(report: KillReportJson, opts: KillOpts) -> bool needs { Platform, std.sys.Stdio } {
     if opts.json {
         write_stdout_line(std.json.encode(report))
     } else {
@@ -488,12 +498,12 @@ pub fn emit_kill_interrupted(
 pub fn emit_kill_confirmation_required(
     move plan: ResolvedPlan,
     opts: KillOpts,
-) -> bool needs { std.sys.Stdio } {
+) -> bool needs { Platform, std.sys.Stdio } {
     if opts.json {
         let extra = [make_no_signal_result(t.proc, t.ports, .NeedsConfirmation, .None) for t in plan.targets]
         write_stdout_line(std.json.encode(plan.into_report(.NeedsConfirmation, false, move extra)))
     } else {
-        emit_confirmation_warnings(plan, opts.extra_ports.connected.view_of())
+        emit_confirmation_warnings(plan, opts)
         if opts.interactive {
             write_stderr_line(
                 "garrote: confirmation required (--interactive requires a TTY; omit -i or pass --yes without -i):",
@@ -599,15 +609,10 @@ priv fn render_tree_node(
     }
 }
 
-priv fn emit_list_human(res: ListResolution, opts: ListOpts, status: ReportStatus) -> bool needs { std.sys.Stdio } {
+priv fn emit_list_human(res: ListResolution, opts: ListOpts, status: ReportStatus) -> bool needs { Platform, std.sys.Stdio } {
     if !opts.targets.is_empty() {
-        emit_warnings(
-            [],
-            res.unmatched,
-            res.hidden_ports,
-            opts.extra_ports.connected.view_of(),
-            status != .NotFound,
-        )
+        emit_warnings([], res.hidden_ports, opts.extra_ports.connected.view_of())
+        emit_unmatched(res.unmatched, opts.targets, status, res.inaccessible_count)
     } else if opts.ports_only && !res.hidden_ports.is_empty() {
         let unique_ports: Set<u16> = Set.new()
         for hp in res.hidden_ports {
@@ -620,11 +625,6 @@ priv fn emit_list_human(res: ListResolution, opts: ListOpts, status: ReportStatu
 
     if opts.ports_only && opts.targets.is_empty() && res.hidden_ports.is_empty() && res.inaccessible_count > 0u32 {
         write_stderr_line("hint: could not inspect all processes. Some listeners may be missing.")
-    }
-    if status == .NotFound {
-        write_stderr_line("garrote: no matching processes found")
-        emit_inaccessible_hint(res.inaccessible_count)
-        return true
     }
     if res.processes.is_empty() {
         return true
@@ -688,7 +688,7 @@ pub fn emit_list_report(
     move res: ListResolution,
     opts: ListOpts,
     status: ReportStatus,
-) -> bool needs { std.sys.Stdio } {
+) -> bool needs { Platform, std.sys.Stdio } {
     if opts.json {
         write_stdout_line(std.json.encode(build_list_report(move res, status)))
     } else {
