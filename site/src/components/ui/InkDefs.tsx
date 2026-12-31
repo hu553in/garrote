@@ -1,4 +1,4 @@
-const STAMP_SEEDS = [7, 19, 31, 43] as const;
+const STAMP_SEEDS = [7, 19, 31] as const;
 
 export function InkDefs() {
   return (

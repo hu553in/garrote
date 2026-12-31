@@ -4,15 +4,20 @@ import { Band } from '../ui/Band';
 const GUARDRAILS_RAIL = (
   <>
     <p>
-      With a UDP target or <code>--include-connected</code>, multiple direct matches require
-      confirmation or <code>--yes</code>.
+      <code>:3000</code> can stop multiple TCP listeners without prompting. Use{' '}
+      <code className='whitespace-nowrap'>-i</code> to choose which to stop.
+    </p>
+    <p>
+      With a UDP target or <code className='inline-block max-w-full'>--include-connected</code>,
+      multiple direct matches require confirmation or{' '}
+      <code className='whitespace-nowrap'>--yes</code>.
     </p>
     <p>
       After you confirm, Garrote rechecks port ownership. A new owner never inherits your selection.
     </p>
     <p>
-      <code>--force</code> skips the wait before SIGKILL. All process and permission checks still
-      apply.
+      <code className='whitespace-nowrap'>--force</code> skips the wait before SIGKILL. All process
+      and permission checks still apply.
     </p>
   </>
 );

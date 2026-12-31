@@ -234,16 +234,12 @@
     }
   }
 
-  .ink-stamp:nth-of-type(4n + 2) {
+  .ink-stamp:nth-of-type(2) {
     --stamp-filter: url('#stamp-ink-2');
   }
 
-  .ink-stamp:nth-of-type(4n + 3) {
+  .ink-stamp:nth-of-type(3) {
     --stamp-filter: url('#stamp-ink-3');
-  }
-
-  .ink-stamp:nth-of-type(4n + 4) {
-    --stamp-filter: url('#stamp-ink-4');
   }
 
   .ink-stamp::before {

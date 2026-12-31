@@ -12,9 +12,6 @@ export function SiteHeader() {
           GitHub
         </SiteLink>
         <span className='inline-block h-3 w-px self-center bg-rule-strong' aria-hidden='true' />
-        <SiteLink href={SITE_META.bloodUrl} variant='accent'>
-          Written in Blood
-        </SiteLink>
         <span className='text-ink-3'>v{SITE_META.version}</span>
       </nav>
     </header>

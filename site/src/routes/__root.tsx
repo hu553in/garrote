@@ -7,6 +7,8 @@ import appCss from '../styles/garrote.css?url';
 const PAGE_TITLE = 'Garrote | Native process and port killer in Blood';
 const PAGE_DESCRIPTION =
   'Native process and port killer for macOS and Linux written in Blood. Escalates signals with --bleed, stops process trees, protects ancestors, and emits JSON v1.';
+const SHARE_IMAGE_URL = new URL('/og.png', CANONICAL_ROOT).href;
+const SHARE_IMAGE_ALT = 'Garrote logo and the command "$ garrote :3000". Written in Blood.';
 
 const PRELOADED_FONTS = [
   '/fonts/anton.woff2',
@@ -28,9 +30,16 @@ export const Route = createRootRoute({
       { property: 'og:url', content: CANONICAL_ROOT },
       { property: 'og:title', content: PAGE_TITLE },
       { property: 'og:description', content: PAGE_DESCRIPTION },
-      { name: 'twitter:card', content: 'summary' },
+      { property: 'og:image', content: SHARE_IMAGE_URL },
+      { property: 'og:image:type', content: 'image/png' },
+      { property: 'og:image:width', content: '1200' },
+      { property: 'og:image:height', content: '630' },
+      { property: 'og:image:alt', content: SHARE_IMAGE_ALT },
+      { name: 'twitter:card', content: 'summary_large_image' },
       { name: 'twitter:title', content: PAGE_TITLE },
       { name: 'twitter:description', content: PAGE_DESCRIPTION },
+      { name: 'twitter:image', content: SHARE_IMAGE_URL },
+      { name: 'twitter:image:alt', content: SHARE_IMAGE_ALT },
     ],
     links: [
       { rel: 'canonical', href: CANONICAL_ROOT },

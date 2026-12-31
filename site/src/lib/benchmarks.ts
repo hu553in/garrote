@@ -196,7 +196,7 @@ export function normalizeBenchmarks(
     },
     {
       id: 'cold-start',
-      label: 'cold start',
+      label: 'startup time',
       headline: 'Time to run garrote --version.',
       payload: buildTimedPayload(coldStart),
     },

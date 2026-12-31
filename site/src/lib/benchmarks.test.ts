@@ -195,7 +195,7 @@ describe('normalizeBenchmarks', () => {
       DEFAULTS
     );
 
-    expect(renderBenchmarksMarkdown(data, BENCH_URL)).toStartWith('### Cold start');
+    expect(renderBenchmarksMarkdown(data, BENCH_URL)).toStartWith('### Startup time');
     expect(data.machine?.runs).toBe(7);
     expect(formatHyperfineSummary(data.machine)).toBe('hyperfine (--runs 7)');
     expect(formatBuildLabel(data.machine)).toBe('unknown');

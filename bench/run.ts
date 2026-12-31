@@ -248,7 +248,7 @@ async function measure(cfg: BenchRunConfig): Promise<void> {
     for (const tool of ['killport', 'fkill']) {
       if (Bun.which(tool) !== null) coldArgs.push('-n', `${tool} --version`, `${tool} --version`);
     }
-    console.log('==> 2/3 COLD START');
+    console.log('==> 2/3 STARTUP TIME');
     await runHyperfine('cold.json', coldArgs);
   } finally {
     unregister();

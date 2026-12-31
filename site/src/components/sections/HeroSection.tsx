@@ -14,28 +14,31 @@ export function HeroSection() {
           </span>
         </h1>
 
+        <p className='flex flex-wrap items-baseline gap-x-4 gap-y-1'>
+          <span className='text-heading leading-snug font-bold text-ink-0'>
+            <span className='me-[0.65ch] text-crimson select-none' aria-hidden='true'>
+              $
+            </span>
+            <code>garrote :3000</code>
+          </span>{' '}
+          <span className='text-sm text-ink-2'>
+            add <code className='whitespace-nowrap text-ink-lead'>--dry-run</code> to preview
+            matches
+          </span>
+        </p>
+
         <p className='max-w-[66ch] text-lead leading-loose text-pretty text-ink-lead'>
           a{' '}
           <SiteLink href='#bench' variant='stamp'>
-            native, fast
+            native
           </SiteLink>{' '}
-          process and port killer. graceful{' '}
+          process and port killer.{' '}
           <SiteLink href='#bleed' variant='stamp'>
-            bleed escalation
-          </SiteLink>
-          , clear{' '}
-          <SiteLink href='#cli' variant='stamp'>
-            cli and json
-          </SiteLink>
-          ,{' '}
-          <SiteLink href='#guardrails' variant='stamp'>
-            hard guardrails
+            graceful by default.
           </SiteLink>{' '}
-          always on.{' '}
           <SiteLink href={SITE_META.bloodUrl} variant='stamp'>
-            written in blood
+            written in blood.
           </SiteLink>
-          .
         </p>
 
         <p className='text-sm leading-relaxed text-pretty text-ink-2'>
