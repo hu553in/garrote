@@ -9,4 +9,15 @@ git:
 npm: false
 
 hooks:
-  after:bump: bun site/scripts/sync-data.ts --set-version '${version}'
+  before:bump: |-
+    for tool in hyperfine lsof; do
+      if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "error: $tool is required to run release benchmarks" >&2
+        exit 1
+      fi
+    done
+  after:bump:
+    - bun site/scripts/sync-data.ts --set-version '${version}'
+    - >-
+      make bench GARROTE_BENCH_OUT=bench/results.json GARROTE_BENCH_NO_SYNC=0 GARROTE_BENCH_WARMUP=5
+      GARROTE_BENCH_RUNS=1000

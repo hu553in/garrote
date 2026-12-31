@@ -210,6 +210,9 @@ and create `v*` tags.
 Start from a clean `main` checkout tracking `origin/main`. Release It! calculates the next version
 from Git tags.
 
+Install `hyperfine` and `lsof`. Use an idle machine for consistent timings. Each release runs
+`make bench` after the version bump and includes the results in the release commit.
+
 ```bash
 make release-patch
 # or make release-minor / make release-major
