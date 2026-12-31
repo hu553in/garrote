@@ -76,7 +76,7 @@ export const CLI_SHOWCASE_EXAMPLES: readonly CliShowcaseExample[] = [
     id: 'port',
     label: 'port',
     command: 'garrote :3000',
-    summary: 'Here, node exited on SIGINT. Garrote detected the exit after 12ms.',
+    summary: 'Use :3000 for TCP listeners or udp:9000 for UDP sockets.',
     lines: [
       {
         text: 'killed pid 4182 (node) via SIGINT in 12ms [tcp:3000]',
@@ -109,8 +109,9 @@ export const CLI_SHOWCASE_EXAMPLES: readonly CliShowcaseExample[] = [
   {
     id: 'list',
     label: 'list',
-    command: 'garrote list --ports',
-    summary: 'Lists visible TCP listeners. Garrote warns if it cannot inspect every process.',
+    command: 'garrote list --include-connected :3000 udp:9000',
+    summary:
+      'On TCP port 3000, list the listener and connections in ESTABLISHED or CLOSE_WAIT. On UDP port 9000, find the metrics collector.',
     lines: [
       {
         text: '    PID |    PPID |   UID |    RSS | PORTS        | CMD',
@@ -120,10 +121,10 @@ export const CLI_SHOWCASE_EXAMPLES: readonly CliShowcaseExample[] = [
         text: '   4182 |    4100 |   501 |    46M | tcp:3000     | node server.js',
       },
       {
-        text: '   5810 |    5720 |   501 |    19M | tcp:5173     | vite --port 5173',
+        text: '   4195 |    4182 |   501 |    19M | tcp:3000     | node worker.js',
       },
       {
-        text: '   6204 |       1 |   501 |    82M | tcp:5432     | postgres -D /opt/homebrew/var/pg',
+        text: '   6204 |       1 |   501 |     8M | udp:9000     | metricsd',
       },
     ],
   },

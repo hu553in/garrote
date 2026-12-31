@@ -10,8 +10,8 @@ const LINE_TONES = {
 
 const CLI_RAIL = (
   <p>
-    Target processes by port, PID, name, command line, or regex. Output defaults to plain text. Pass{' '}
-    <code>--json</code> for JSON v1.
+    Target processes by port, PID, name, command line, or regex. Run{' '}
+    <code>garrote list --ports</code> to see TCP listeners. Add <code>--json</code> for JSON v1.
   </p>
 );
 

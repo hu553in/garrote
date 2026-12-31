@@ -11,9 +11,9 @@
   "scripts": {
     "build": "cf build",
     "check:all": "bun check:static && bun check:vulns && bun run test --coverage && bun run build",
-    "check:fix": "bun lint:fix && bun check:all",
+    "check:fix": "bun lint:fix && bun sync && bun check:all",
     "check:static": "bun sync:check && bun lint && bun check && knip",
-    "check:static:fix": "bun lint:fix && bun check:static",
+    "check:static:fix": "bun lint:fix && bun sync && bun check:static",
     "check:vulns": "bun audit --prod --audit-level=high",
     "deploy": "bun run build && cf deploy --prebuilt",
     "deps:yolo": "bun update -i --minimum-release-age=0 && rm bun.lock && bun i --minimum-release-age=0 && bun dedupe --check",

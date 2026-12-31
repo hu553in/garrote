@@ -2,7 +2,7 @@ namespace garrote
 
 pub struct ListResolution {
     pub processes: Vec<ProcessInfo>
-    pub ports_by_pid: Map<i32, Vec<u16>>
+    pub ports_by_pid: Map<i32, Vec<Port>>
     pub unmatched: Vec<str>
     pub hidden_ports: Vec<HiddenPortJson>
     pub inaccessible_count: u32
@@ -17,13 +17,13 @@ priv struct MatchedEntry {
 
 priv fn snapshot_mode_for_query(targets: Vec<TargetSpec>, tree: bool, ports_only: bool) -> SnapshotMode {
     if targets.is_empty() {
-        return if ports_only { .ListenerDetails } else { .WithPorts }
+        return if ports_only { .PortOwnerDetails } else { .WithPorts }
     }
     if !tree && !ports_only && targets.len() == 1u64 && targets[0u64].target is .Pid(pid) {
         return .PidDetails(pid)
     }
     if !tree && targets.all({ spec => spec.target is .Port(_) }) {
-        return .ListenerDetails
+        return .PortOwnerDetails
     }
     if !tree && !ports_only && targets.all({ spec => match spec.target {
         .Cmd(needle) => !needle.is_empty(),
@@ -39,33 +39,34 @@ priv fn snapshot_mode_for_query(targets: Vec<TargetSpec>, tree: bool, ports_only
     }
 }
 
-pub fn format_proc_ports(pid: i32, ports_by_pid: Map<i32, Vec<u16>>) -> Vec<str> {
+pub fn format_proc_ports(pid: i32, ports_by_pid: Map<i32, Vec<Port>>) -> Vec<str> {
     let .Some(list) = ports_by_pid.get_view(pid) else { return [] }
-    ["tcp:$port" for port in list.view_of()]
+    [port.format() for port in list.view_of()]
 }
 
-priv fn group_ports_by_pid(ports: [PortBinding]) -> Map<i32, Vec<u16>> {
-    let by_pid: Map<i32, Vec<u16>> = Map.new()
+priv fn group_ports_by_pid(ports: [PortBinding]) -> Map<i32, Vec<Port>> {
+    let by_pid: Map<i32, Vec<Port>> = Map.new()
     for b in ports {
         if b.pid <= 0 {
             continue
         }
+        let port = b.port()
         let dup = match by_pid.get_view(b.pid) {
-            .Some(list) => list.contains(b.local_port),
+            .Some(list) => list.contains(port),
             .None => false,
         }
         if !dup {
-            std.Map.push_entry(mut by_pid, b.pid, b.local_port)
+            std.Map.push_entry(mut by_pid, b.pid, port)
         }
     }
     by_pid
 }
 
-priv fn min_port_rank(pid: i32, ports_by_pid: Map<i32, Vec<u16>>) -> u64 {
+priv fn min_port_rank(pid: i32, ports_by_pid: Map<i32, Vec<Port>>) -> u64 {
     let .Some(list) = ports_by_pid.get_view(pid) else { return 65536u64 }
     let best: u64 = 65536u64
     for port in list.view_of() {
-        best = std.num.min(best, port.to_u64())
+        best = std.num.min(best, port.number().to_u64())
     }
     best
 }
@@ -78,11 +79,11 @@ pub fn index_procs_by_pid(procs: Vec<ProcessInfo>) -> Map<i32, u64> {
     by_pid
 }
 
-pub fn fetch_ports_by_pid(pids: Vec<i32>) -> Map<i32, Vec<u16>> needs { Platform } {
+pub fn fetch_ports_by_pid(pids: Vec<i32>, extra_ports: ExtraPorts) -> Map<i32, Vec<Port>> needs { Platform } {
     if pids.is_empty() {
         return Map.new()
     }
-    group_ports_by_pid(Platform.ports_for_pids(pids.view_of()).view_of())
+    group_ports_by_pid(Platform.ports_for_pids(pids.view_of(), extra_ports).view_of())
 }
 
 priv fn build_children_by_ppid(procs: Vec<ProcessInfo>) -> Map<i32, Vec<u64>> {
@@ -93,13 +94,15 @@ priv fn build_children_by_ppid(procs: Vec<ProcessInfo>) -> Map<i32, Vec<u64>> {
     children_by_ppid
 }
 
-priv fn push_hidden_port_dedup(mut out: Vec<HiddenPortJson>, port: u16, owner_uid: u32) {
-    if out.any({ e => e.port == port && e.proto == "tcp" && e.owner_uid == owner_uid }) {
+priv fn push_hidden_port_dedup(mut out: Vec<HiddenPortJson>, port: Port, owner_uid: u32) {
+    let num = port.number()
+    let proto = port.proto_str()
+    if out.any({ e => e.port == num && e.proto == proto && e.owner_uid == owner_uid }) {
         return
     }
     out.push(HiddenPortJson {
-        port: port,
-        proto: "tcp",
+        port: num,
+        proto: proto,
         owner_uid: owner_uid,
         hint: "Retry with sudo.",
     })
@@ -133,7 +136,7 @@ priv fn match_target_indices(
         .Port(port) => {
             let matched_pids: Set<i32> = Set.new()
             for b in ports {
-                if b.local_port == port {
+                if b.port() == port {
                     if b.pid > 0 {
                         let _ = matched_pids.insert(b.pid)
                     } else {
@@ -429,7 +432,7 @@ pub fn collect_guarded_descendants(
 }
 
 pub fn resolve_kill_plan(opts: KillOpts) -> ResolvedPlan needs { Platform } {
-    let snap = Platform.snapshot(snapshot_mode_for_query(opts.targets, opts.tree, false))
+    let snap = Platform.snapshot(snapshot_mode_for_query(opts.targets, opts.tree, false), opts.extra_ports)
     if snap.failed {
         return ResolvedPlan {
             targets: [],
@@ -450,14 +453,15 @@ pub fn resolve_kill_plan(opts: KillOpts) -> ResolvedPlan needs { Platform } {
 
     let matched: Vec<MatchedEntry> = []
     let pos_by_key: Map<ProcKey, u64> = Map.new()
-    let port_only_matches: Map<ProcKey, Vec<u16>> = Map.new()
+    let port_only_matches: Map<ProcKey, Vec<Port>> = Map.new()
     let ambiguous_target_keys: Vec<Vec<ProcKey>> = []
     let unmatched: Vec<str> = []
     let hidden_ports: Vec<HiddenPortJson> = []
 
     let self_pid = Platform.self_pid()
+    let extended = opts.extra_ports.is_extended()
     let need_ambiguity_check = !opts.yes && !opts.dry_run && !opts.interactive
-    let track_ports = opts.interactive || (need_ambiguity_check && opts.targets.len() > 1u64)
+    let track_ports = opts.interactive || (need_ambiguity_check && (extended || opts.targets.len() > 1u64))
     for spec in opts.targets {
         let is_explicit_pid = spec.target is .Pid(_)
         let is_port_target = spec.target is .Port(_)
@@ -525,6 +529,7 @@ pub fn resolve_kill_plan(opts: KillOpts) -> ResolvedPlan needs { Platform } {
         keys.count { k => allowed_keys.contains(k) } > 1u64
     }
 
+    let root_count = root_targets.len()
     let targets: Vec<KillTarget> = if opts.tree && !root_targets.is_empty() {
         build_initial_tree_plan(root_targets, snap.procs, ctx, mut skipped)
     } else {
@@ -536,7 +541,7 @@ pub fn resolve_kill_plan(opts: KillOpts) -> ResolvedPlan needs { Platform } {
     } else if opts.interactive && !targets.is_empty() {
         true
     } else {
-        any_target_ambiguous
+        any_target_ambiguous || (extended && root_count > 1u64)
     }
 
     if (!opts.quiet || needs_confirmation) && (!targets.is_empty() || !pre_results.is_empty()) {
@@ -551,7 +556,7 @@ pub fn resolve_kill_plan(opts: KillOpts) -> ResolvedPlan needs { Platform } {
                     pids.push(r.pid)
                 }
             }
-            fetch_ports_by_pid(pids)
+            fetch_ports_by_pid(pids, opts.extra_ports)
         }
         for t in mut targets {
             t.ports = format_proc_ports(t.proc.pid, ports_by_pid)
@@ -663,13 +668,17 @@ pub fn compute_tree_positions(
     positions
 }
 
-priv fn fill_new_tree_ports(previous: Vec<KillTarget>, mut expanded: Vec<KillTarget>) needs { Platform } {
+priv fn fill_new_tree_ports(
+    previous: Vec<KillTarget>,
+    mut expanded: Vec<KillTarget>,
+    extra_ports: ExtraPorts,
+) needs { Platform } {
     let original_keys: Set<ProcKey> = Set.with_capacity(previous.len())
     for t in previous {
         let _ = original_keys.insert(t.proc.key())
     }
     let added = [i for i in 0u64..expanded.len() if !original_keys.contains(expanded[i].proc.key())]
-    let ports = fetch_ports_by_pid([expanded[i].proc.pid for i in added])
+    let ports = fetch_ports_by_pid([expanded[i].proc.pid for i in added], extra_ports)
     for i in added {
         expanded[i].ports = format_proc_ports(expanded[i].proc.pid, ports)
     }
@@ -679,6 +688,7 @@ pub fn refresh_confirmed_targets(
     mut plan: ResolvedPlan,
     selection: Option<Vec<u64>>,
     requested_tree: bool,
+    extra_ports: ExtraPorts,
     mut port_refusals: Map<ProcKey, KillResultJson>,
 ) -> TreeMode needs { Platform } {
     let mode: TreeMode = if !requested_tree {
@@ -692,7 +702,7 @@ pub fn refresh_confirmed_targets(
         .Some(indices) => indices.any { i => plan.port_only_matches.contains(plan.targets[i].proc.key()) },
         .None => plan.targets.any { t => plan.port_only_matches.contains(t.proc.key()) },
     }
-    let snap = Platform.snapshot(if check_ports { .WithPorts } else { .Processes })
+    let snap = Platform.snapshot(if check_ports { .WithPorts } else { .Processes }, extra_ports)
     if Platform.is_interrupted() {
         return mode
     }
@@ -785,8 +795,13 @@ pub fn refresh_confirmed_targets(
                 }
                 if stale_ports is .Some(ports) {
                     let _ = direct_allowed.remove(key.pid)
-                    let addresses = std.text.join(["tcp:$port" for port in ports.view_of()], " or ")
-                    let msg = "pid ${cur.pid} (${cur.name}): cannot verify a listener on $addresses, refusing to signal"
+                    let addresses = std.text.join([port.format() for port in ports.view_of()], " or ")
+                    let noun = if ports.any({ p => p is .Udp(_) || extra_ports.connected.contains(p.number()) }) {
+                        "a matching socket"
+                    } else {
+                        "a listener"
+                    }
+                    let msg = "pid ${cur.pid} (${cur.name}): cannot verify $noun on $addresses, refusing to signal"
                     port_refusals.insert(key, make_no_signal_result(cur, t.ports, .BlockedGuardrail, .Some(msg)))
                     if !inherited {
                         let _ = stale_subtree.insert(key.pid)
@@ -869,7 +884,7 @@ pub fn refresh_confirmed_targets(
     if mode == .Expand && !live_refreshed.is_empty() {
         let expanded = build_initial_tree_plan(live_refreshed, snap.procs, ctx, mut plan.skipped)
         if !check_ports && !Platform.is_interrupted() {
-            fill_new_tree_ports(plan.targets, mut expanded)
+            fill_new_tree_ports(plan.targets, mut expanded, extra_ports)
         }
         plan.targets = expanded
     } else {
@@ -922,7 +937,7 @@ priv fn collect_list_subtree_indices(
     queue
 }
 
-priv fn sort_list_procs(mut procs: Vec<ProcessInfo>, ports_by_pid: Map<i32, Vec<u16>>) {
+priv fn sort_list_procs(mut procs: Vec<ProcessInfo>, ports_by_pid: Map<i32, Vec<Port>>) {
     procs.sort_by_key { p =>
         let rank = min_port_rank(p.pid, ports_by_pid)
         (rank << 32u64) | std.num.max(p.pid, 0).to_u64()
@@ -933,6 +948,7 @@ pub fn resolve_list(opts: ListOpts) -> ListResolution needs { Platform } {
     let has_targets = !opts.targets.is_empty()
     let Snapshot { procs, ports, inaccessible_count, failed } = Platform.snapshot(
         snapshot_mode_for_query(opts.targets, opts.tree, opts.ports_only),
+        opts.extra_ports,
     )
     if failed {
         return ListResolution {
@@ -955,7 +971,7 @@ pub fn resolve_list(opts: ListOpts) -> ListResolution needs { Platform } {
     let selected: Vec<ProcessInfo> = if !has_targets {
         for b in snap_ports {
             if b.pid == 0 {
-                push_hidden_port_dedup(mut hidden_ports, b.local_port, b.owner_uid)
+                push_hidden_port_dedup(mut hidden_ports, b.port(), b.owner_uid)
             }
         }
         if opts.ports_only {
@@ -1008,7 +1024,7 @@ pub fn resolve_list(opts: ListOpts) -> ListResolution needs { Platform } {
     let ports_by_pid = if has_snap_ports {
         initial_ports_by_pid
     } else if !Platform.is_interrupted() {
-        fetch_ports_by_pid([p.pid for p in selected])
+        fetch_ports_by_pid([p.pid for p in selected], opts.extra_ports)
     } else {
         Map.new()
     }

@@ -158,10 +158,66 @@ pub fn is_ascii_digits(bytes: [u8]) -> bool {
 }
 
 @derive(Copy, std.Eq, std.Hash, std.Show)
+pub enum Port {
+    Tcp(u16),
+    Udp(u16),
+}
+
+pub fn Port.number(p: Port) -> u16 {
+    match p {
+        .Tcp(n) | .Udp(n) => n,
+    }
+}
+
+pub fn Port.proto_str(p: Port) -> str {
+    match p {
+        .Tcp(_) => "tcp",
+        .Udp(_) => "udp",
+    }
+}
+
+pub fn Port.format(p: Port) -> str {
+    match p {
+        .Tcp(n) => "tcp:$n",
+        .Udp(n) => "udp:$n",
+    }
+}
+
+@derive(Copy, std.Eq, std.Hash, std.Show)
+pub enum SocketKind {
+    Listen,
+    Connected,
+    Datagram,
+}
+
+@derive(Copy, std.Eq, std.Hash, std.Show)
 pub struct PortBinding {
     pub pid: i32
     pub owner_uid: u32
+    pub kind: SocketKind = .Listen
     pub local_port: u16
+}
+
+pub fn PortBinding.port(b: PortBinding) -> Port {
+    if b.kind == .Datagram { .Udp(b.local_port) } else { .Tcp(b.local_port) }
+}
+
+@derive(std.Eq, std.Show)
+pub struct ExtraPorts {
+    pub udp: Vec<u16> = []
+    pub connected: Vec<u16> = []
+}
+
+pub fn ExtraPorts.accepts(q: ExtraPorts, kind: SocketKind, n: u16) -> bool {
+    n != 0u16 && match kind {
+        .Listen => true,
+        .Connected => q.connected.contains(n),
+        .Datagram => q.udp.contains(n),
+    }
+}
+
+pub fn ExtraPorts.is_extended(q: ExtraPorts) -> bool {
+    !q.udp.is_empty() || !q.connected.is_empty()
 }
 
 @derive(Copy, std.Eq, std.Show)
@@ -170,11 +226,11 @@ pub enum SnapshotMode {
     PidDetails(i32),
     CommandDetails,
     WithPorts,
-    ListenerDetails,
+    PortOwnerDetails,
 }
 
 pub fn SnapshotMode.includes_ports(mode: SnapshotMode) -> bool {
-    mode is .WithPorts | .ListenerDetails
+    mode is .WithPorts | .PortOwnerDetails
 }
 
 pub struct Snapshot {
@@ -215,7 +271,7 @@ pub struct ProcKey {
 
 @derive(std.Eq, std.Show)
 pub enum Target {
-    Port(u16),
+    Port(Port),
     Pid(i32),
     Name(str),
     Cmd(str),
@@ -245,6 +301,7 @@ pub struct KillOpts {
     pub dry_run: bool
     pub json: bool
     pub quiet: bool
+    pub extra_ports: ExtraPorts = ExtraPorts {}
     pub targets: Vec<TargetSpec>
 }
 
@@ -254,6 +311,7 @@ pub struct ListOpts {
     pub tree: bool
     pub full: bool
     pub json: bool
+    pub extra_ports: ExtraPorts = ExtraPorts {}
     pub targets: Vec<TargetSpec>
 }
 
@@ -295,7 +353,7 @@ pub struct KillTarget {
 
 pub struct ResolvedPlan {
     pub targets: Vec<KillTarget>
-    priv port_only_matches: Map<ProcKey, Vec<u16>> = Map.new()
+    priv port_only_matches: Map<ProcKey, Vec<Port>> = Map.new()
     pub skipped: Vec<SkippedJson>
     pub pre_results: Vec<KillResultJson>
     pub unmatched: Vec<str>

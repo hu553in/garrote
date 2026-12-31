@@ -52,7 +52,7 @@ test "linux_snapshot parses weird comms, states, cmdlines, effective uid, rss, s
         std.sys.write_text("/proc/3/stat", "3 (kworker/0:1) S 2 0 0 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 2 0 0")?
         std.sys.write_text("/proc/3/status", "Name:\tkworker/0:1\nUid:\t0\t0\t0\t0\n")?
 
-        let snap = linux_snapshot(false)
+        let snap = linux_snapshot(false, ExtraPorts {})
         assert !snap.failed
         assert snap.ports.is_none()
         assert snap.procs.len() == 4u64
@@ -133,7 +133,7 @@ test "linux_snapshot and linux_ports_for_pids resolve tcp/tcp6 LISTEN sockets, d
         std.sys.Fs.symlink("socket:[48153]", "/proc/888/task/890/fd/6")?
         std.sys.Fs.symlink("socket:[48152]", "/proc/888/task/889/fd/6")?
 
-        let snap = linux_snapshot(true)
+        let snap = linux_snapshot(true, ExtraPorts {})
         let .Some(ports) = snap.ports else {
             assert false
             return
@@ -141,7 +141,7 @@ test "linux_snapshot and linux_ports_for_pids resolve tcp/tcp6 LISTEN sockets, d
         assert ports.len() == 7u64
         let worker_port = PortBinding { pid: 888, owner_uid: 1000u32, local_port: 9000u16 }
         let other_port = PortBinding { pid: 888, owner_uid: 1000u32, local_port: 9001u16 }
-        let worker_ports = linux_ports_for_pids([888])
+        let worker_ports = linux_ports_for_pids([888], ExtraPorts {})
         assert ports.contains(worker_port) && ports.contains(other_port)
         assert worker_ports.len() == 2u64 && worker_ports.contains(worker_port) && worker_ports.contains(other_port)
         assert ports.contains(PortBinding { pid: 420, owner_uid: 1000u32, local_port: 3000u16 })
@@ -150,8 +150,108 @@ test "linux_snapshot and linux_ports_for_pids resolve tcp/tcp6 LISTEN sockets, d
         assert ports.contains(PortBinding { pid: 0, owner_uid: 0u32, local_port: 80u16 })
         assert ports.contains(PortBinding { pid: 0, owner_uid: 1000u32, local_port: 80u16 })
 
-        let matched = linux_ports_for_pids([420])
+        let matched = linux_ports_for_pids([420], ExtraPorts {})
         assert matched == [PortBinding { pid: 420, owner_uid: 1000u32, local_port: 3000u16 }]
+    }
+}
+
+priv layer ProcReadFailure(fail_path: str, code: i32): std.sys.Fs needs { std.sys.Fs } {
+    fn read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } {
+        if path == fail_path {
+            fail std.sys.io_of(code, path)
+        }
+        std.sys.Fs.read_into(path, mut into)?
+    }
+    ..
+}
+
+test "linux_snapshot parses udp/udp6 07/01 and TCP 01/08 opt-in, excludes peers and ephemerals, and enforces strict table reads" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/proc/420/fd")?
+        std.sys.Fs.make_dir_all("/proc/421/fd")?
+        std.sys.Fs.make_dir_all("/proc/net")?
+        std.sys.Fs.symlink("${std.os.current_pid()}", "/proc/self")?
+
+        std.sys.write_text("/proc/420/stat", "420 (srv) S 1 420 420 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 55500 0 0")?
+        std.sys.write_text("/proc/420/status", "Name:\tsrv\nUid:\t1000\t1000\t1000\t1000\nVmSize:\t65536 kB\n")?
+        std.sys.Fs.symlink("socket:[10001]", "/proc/420/fd/3")?
+        std.sys.Fs.symlink("socket:[10002]", "/proc/420/fd/4")?
+        std.sys.Fs.symlink("socket:[20001]", "/proc/420/fd/5")?
+        std.sys.Fs.symlink("socket:[20002]", "/proc/420/fd/6")?
+
+        std.sys.write_text("/proc/421/stat", "421 (peer) S 1 421 421 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 55501 0 0")?
+        std.sys.write_text("/proc/421/status", "Name:\tpeer\nUid:\t1000\t1000\t1000\t1000\nVmSize:\t65536 kB\n")?
+        std.sys.Fs.symlink("socket:[10003]", "/proc/421/fd/3")?
+        std.sys.Fs.symlink("socket:[20004]", "/proc/421/fd/4")?
+        std.sys.Fs.symlink("socket:[10005]", "/proc/421/fd/5")?
+        std.sys.Fs.symlink("socket:[10004]", "/proc/421/fd/6")?
+        std.sys.Fs.symlink("socket:[20003]", "/proc/421/fd/7")?
+
+        std.sys.write_text(
+            "/proc/net/tcp",
+            """
+              sl  local_address rem_address st tx rx tr tm retrnsmt uid timeout inode
+               0: 0100007F:0BB8 0100007F:D431 01 0:0 0:0 0 1000 0 10001
+               1: 0100007F:0BB9 0100007F:D432 08 0:0 0:0 0 1000 0 10002
+               2: 0100007F:D431 0100007F:0BB8 01 0:0 0:0 0 1000 0 10003
+               3: 0100007F:0BB8 0100007F:D433 04 0:0 0:0 0 1000 0 10004
+               4: 0100007F:1F90 0100007F:D434 01 0:0 0:0 0 1000 0 10005
+               5: 0100007F:0BB8 0100007F:D435 01 0:0 0:0 0 0 0 0
+               6: 00000000:0BB8 00000000:0000 0A 0:0 0:0 0 0 0 19999
+            """,
+        )?
+        std.sys.write_text(
+            "/proc/net/udp",
+            """
+              sl  local_address rem_address st tx rx tr tm retrnsmt uid timeout inode
+               0: 00000000:14E9 00000000:0000 07 0:0 0:0 0 1000 0 20001
+               1: 0100007F:14EA 0100007F:0009 01 0:0 0:0 0 1000 0 20002
+               2: 00000000:14E9 00000000:0000 0A 0:0 0:0 0 1000 0 20003
+               3: 0100007F:D431 0100007F:14E9 01 0:0 0:0 0 1000 0 20004
+               4: 00000000:0BB8 00000000:0000 07 0:0 0:0 0 0 0 29999
+               5: 00000000:14E9 00000000:0000 07 0:0 0:0 0 0 0 0
+            """,
+        )?
+
+        let def_snap = linux_snapshot(true, ExtraPorts {})
+        assert !def_snap.failed
+        assert def_snap.ports == .Some([PortBinding { pid: 0, owner_uid: 0u32, kind: .Listen, local_port: 3000u16 }])
+
+        let q = ExtraPorts { udp: [5353u16, 5354u16, 3000u16], connected: [3000u16, 3001u16] }
+        let ext_snap = linux_snapshot(true, q)
+        let .Some(ext_ports) = ext_snap.ports else {
+            assert false
+            return
+        }
+        assert ext_ports.len() == 6u64
+        assert ext_ports.contains(PortBinding { pid: 420, owner_uid: 1000u32, kind: .Connected, local_port: 3000u16 })
+        assert ext_ports.contains(PortBinding { pid: 420, owner_uid: 1000u32, kind: .Connected, local_port: 3001u16 })
+        assert ext_ports.contains(PortBinding { pid: 420, owner_uid: 1000u32, kind: .Datagram, local_port: 5353u16 })
+        assert ext_ports.contains(PortBinding { pid: 420, owner_uid: 1000u32, kind: .Datagram, local_port: 5354u16 })
+        assert ext_ports.contains(PortBinding { pid: 0, owner_uid: 0u32, kind: .Listen, local_port: 3000u16 })
+        assert ext_ports.contains(PortBinding { pid: 0, owner_uid: 0u32, kind: .Datagram, local_port: 3000u16 })
+
+        std.sys.write_text(
+            "/proc/net/udp6",
+            """
+              sl  local_address remote_address st tx rx tr tm retrnsmt uid timeout inode
+               0: 00000000000000000000000000000000:14E9 00000000000000000000000000000000:0000 07 0:0 0:0 0 1000 0 20001
+            """,
+        )?
+        provide { ProcReadFailure("/proc/net/udp", std.os.EACCES) } {
+            assert linux_snapshot(true, ExtraPorts { udp: [5353u16] }).failed
+            assert !linux_snapshot(true, ExtraPorts {}).failed
+        }
+
+        std.sys.Fs.remove("/proc/net/udp")?
+        let v6 = linux_snapshot(true, ExtraPorts { udp: [5353u16] })
+        assert !v6.failed
+        let v6_ports = v6.ports ?? []
+        assert v6_ports.contains(PortBinding { pid: 420, owner_uid: 1000u32, kind: .Datagram, local_port: 5353u16 })
+
+        std.sys.Fs.remove("/proc/net/udp6")?
+        assert linux_snapshot(true, ExtraPorts { udp: [5353u16] }).failed
+        assert !linux_snapshot(true, ExtraPorts {}).failed
     }
 }
 
@@ -183,38 +283,31 @@ test "linux_get_start_token handles alive, zombie, hidepid=2 live ENOENT, and ex
 
 test "linux_snapshot fails cleanly on missing /proc, missing or mismatched /proc/self, and hidden /proc/net" {
     provide { std.sys.MemFs } {
-        assert linux_snapshot(false).failed
+        assert linux_snapshot(false, ExtraPorts {}).failed
 
         std.sys.Fs.make_dir_all("/proc")?
-        assert linux_snapshot(false).failed
+        assert linux_snapshot(false, ExtraPorts {}).failed
 
         std.sys.Fs.symlink("${std.os.current_pid()}", "/proc/self")?
-        assert !linux_snapshot(false).failed
-        assert linux_snapshot(true).failed
+        assert !linux_snapshot(false, ExtraPorts {}).failed
+        assert linux_snapshot(true, ExtraPorts {}).failed
 
         std.sys.Fs.remove("/proc/self")?
         std.sys.Fs.symlink("99999999", "/proc/self")?
-        assert linux_snapshot(false).failed
+        assert linux_snapshot(false, ExtraPorts {}).failed
     }
-}
-
-priv layer ProcReadFailure(code: i32): std.sys.Fs needs { std.sys.Fs } {
-    fn read_into(path: str, mut _into: std.bytes.Bytes) fails { std.sys.IoError } {
-        fail std.sys.io_of(code, path)
-    }
-    ..
 }
 
 test "linux_snapshot counts EPERM and EACCES but skips vanished processes" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/proc/420")?
         std.sys.Fs.symlink("${std.os.current_pid()}", "/proc/self")?
-        let missing = linux_snapshot(false)
+        let missing = linux_snapshot(false, ExtraPorts {})
         assert !missing.failed && missing.inaccessible_count == 0u32
 
         for code in [std.os.EACCES, std.os.EPERM] {
-            provide { ProcReadFailure(code) } {
-                assert linux_snapshot(false).inaccessible_count == 1u32
+            provide { ProcReadFailure("/proc/420/stat", code) } {
+                assert linux_snapshot(false, ExtraPorts {}).inaccessible_count == 1u32
             }
         }
     }

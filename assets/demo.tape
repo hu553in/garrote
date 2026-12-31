@@ -3,7 +3,7 @@ Output assets/demo.gif
 Set Shell "bash"
 Set Width 1280
 Set Height 720
-Set FontSize 32
+Set FontSize 30
 Set FontFamily "Fira Code Nerd Font Mono"
 Set Padding 46
 Set LetterSpacing 0

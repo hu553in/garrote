@@ -175,7 +175,8 @@ pub fn print_help() -> bool needs { std.sys.Stdio } {
           garrote -h | --help | -V | --version
 
         TARGETS:
-          :3000 | port:3000 | tcp:3000   TCP listening port (1..65535)
+          :3000 | port:3000 | tcp:3000   TCP port (1..65535, LISTEN by default)
+          udp:9000                       Local UDP port (1..65535, bound or connected)
           12345 | pid:12345              Process ID ($MIN_PID..$MAX_PID)
           node  | name:node              Case-insensitive process name substring
           cmd:vite                       Case-insensitive cmdline substring
@@ -188,16 +189,23 @@ pub fn print_help() -> bool needs { std.sys.Stdio } {
                                 HUP, INT, QUIT, KILL, USR1, USR2, TERM
           --timeout <DUR>       Bleed budget, 100ms..24h (default: 4s)
                                 Ignored SIGINT skips its wait
+          --include-connected   Also match local TCP ESTABLISHED and CLOSE_WAIT
+                                Requires an explicit TCP port target
           -t, --tree            Include descendant processes
           -f, --full            Match bare text against full cmdline, no truncation
-          -y, --yes             Confirm all name, cmdline or regex matches
+          -y, --yes             Confirm all matches without prompting
           -i, --interactive     Always prompt before signaling
           -n, --dry-run         Resolve and print plan without sending signals
           --json                Output JSON v$JSON_CONTRACT_VERSION
           -q, --quiet           Suppress stdout result lines
 
+        With udp:<port> or --include-connected, multiple direct matches require
+        confirmation before signaling. Use --yes to confirm all.
+
         LIST FLAGS:
-          --ports               Show only processes listening on TCP ports
+          --ports               Only show port owners (TCP LISTEN by default)
+          --include-connected   Also match local TCP ESTABLISHED and CLOSE_WAIT
+                                Requires an explicit TCP port target
           -t, --tree            Render process tree (includes target descendants)
           -f, --full            Match bare text against full cmdline, no truncation
           --json                Output JSON v$JSON_CONTRACT_VERSION
@@ -272,8 +280,8 @@ priv fn parse_selection(line: str, count: u64) -> Option<PromptDecision> {
     .Some(.Selected(selected))
 }
 
-priv fn emit_confirmation_warnings(plan: ResolvedPlan) needs { std.sys.Stdio } {
-    emit_warnings(plan.skipped, plan.unmatched, plan.hidden_ports, true)
+priv fn emit_confirmation_warnings(plan: ResolvedPlan, connected_ports: [u16]) needs { std.sys.Stdio } {
+    emit_warnings(plan.skipped, plan.unmatched, plan.hidden_ports, connected_ports, true)
     for r in plan.pre_results {
         if r.outcome.is_error() {
             emit_error_result(r)
@@ -290,7 +298,7 @@ priv fn kill_action(policy: KillPolicy) -> str {
 }
 
 pub fn prompt_confirmation(plan: ResolvedPlan, opts: KillOpts) -> PromptDecision needs { Platform, std.sys.Stdio } {
-    emit_confirmation_warnings(plan)
+    emit_confirmation_warnings(plan, opts.extra_ports.connected.view_of())
     let count = plan.targets.len()
     if !write_stdout(format_candidate_table(plan.targets, opts.full)) {
         return .Failed
@@ -343,6 +351,7 @@ priv fn emit_warnings(
     skipped: Vec<SkippedJson>,
     unmatched: Vec<str>,
     hidden_ports: Vec<HiddenPortJson>,
+    connected_ports: [u16],
     show_unmatched: bool,
 ) needs { std.sys.Stdio } {
     for sk in skipped {
@@ -350,7 +359,11 @@ priv fn emit_warnings(
         write_stderr_line("warning: skipped pid ${sk.pid} ($safe_name): ${sk.reason.as_str()}")
     }
     for hp in hidden_ports {
-        write_stderr_line("port :${hp.port} is listening (uid=${hp.owner_uid}), PID hidden. ${hp.hint}")
+        if hp.proto == "tcp" && !std.slice.any(connected_ports, { p => p == hp.port }) {
+            write_stderr_line("port :${hp.port} is listening (uid=${hp.owner_uid}), PID hidden. ${hp.hint}")
+        } else {
+            write_stderr_line("port ${hp.proto}:${hp.port} is in use (uid=${hp.owner_uid}), PID hidden. ${hp.hint}")
+        }
     }
     if show_unmatched {
         for u in unmatched {
@@ -380,7 +393,13 @@ priv fn emit_kill_human(report: KillReportJson, opts: KillOpts) -> bool needs { 
     let quiet = opts.quiet
     let full = opts.full
     let is_not_found = report.status == .NotFound
-    emit_warnings(report.skipped, report.unmatched, report.hidden_ports, !is_not_found)
+    emit_warnings(
+        report.skipped,
+        report.unmatched,
+        report.hidden_ports,
+        opts.extra_ports.connected.view_of(),
+        !is_not_found,
+    )
 
     if is_not_found {
         if report.unmatched.len() == 1u64 {
@@ -474,7 +493,7 @@ pub fn emit_kill_confirmation_required(
         let extra = [make_no_signal_result(t.proc, t.ports, .NeedsConfirmation, .None) for t in plan.targets]
         write_stdout_line(std.json.encode(plan.into_report(.NeedsConfirmation, false, move extra)))
     } else {
-        emit_confirmation_warnings(plan)
+        emit_confirmation_warnings(plan, opts.extra_ports.connected.view_of())
         if opts.interactive {
             write_stderr_line(
                 "garrote: confirmation required (--interactive requires a TTY; omit -i or pass --yes without -i):",
@@ -582,7 +601,13 @@ priv fn render_tree_node(
 
 priv fn emit_list_human(res: ListResolution, opts: ListOpts, status: ReportStatus) -> bool needs { std.sys.Stdio } {
     if !opts.targets.is_empty() {
-        emit_warnings([], res.unmatched, res.hidden_ports, status != .NotFound)
+        emit_warnings(
+            [],
+            res.unmatched,
+            res.hidden_ports,
+            opts.extra_ports.connected.view_of(),
+            status != .NotFound,
+        )
     } else if opts.ports_only && !res.hidden_ports.is_empty() {
         let unique_ports: Set<u16> = Set.new()
         for hp in res.hidden_ports {

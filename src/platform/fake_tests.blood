@@ -227,14 +227,14 @@ pub layer Platform.Fake: Platform, FakePlatformControl {
         }
     }
 
-    fn snapshot(mode: SnapshotMode) -> Snapshot {
+    fn snapshot(mode: SnapshotMode, extra_ports: ExtraPorts) -> Snapshot {
         state.with { mut st =>
             fake_apply_due_events(mut st)
             if st.fail_snapshot_at_ms is .Some(fail_ms) && st.now_ms >= fail_ms {
                 return Snapshot.failed()
             }
             let ports: Option<Vec<PortBinding>> = if mode.includes_ports() {
-                .Some(st.ports.clone())
+                .Some([b for b in st.ports if extra_ports.accepts(b.kind, b.local_port)])
             } else {
                 .None
             }
@@ -247,12 +247,12 @@ pub layer Platform.Fake: Platform, FakePlatformControl {
         }
     }
 
-    fn ports_for_pids(pids: [i32]) -> Vec<PortBinding> {
+    fn ports_for_pids(pids: [i32], extra_ports: ExtraPorts) -> Vec<PortBinding> {
         state.with { mut st =>
             fake_apply_due_events(mut st)
             let out: Vec<PortBinding> = []
             for b in st.ports {
-                if std.slice.any(pids, { pid => b.pid == pid }) {
+                if extra_ports.accepts(b.kind, b.local_port) && std.slice.any(pids, { pid => b.pid == pid }) {
                     out.push(b)
                 }
             }

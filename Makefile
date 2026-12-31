@@ -137,7 +137,8 @@ test-e2e: build-blood
 	done
 
 .PHONY: check
-check: check-static check-vulns test build-site test-e2e
+check: check-static check-vulns test test-e2e
+	$(MAKE) build-site
 
 .PHONY: check-fix
 check-fix: lint-fix
@@ -153,7 +154,7 @@ demo:
 
 .PHONY: clean
 clean:
-	rm -rf ./garrote dist site/.cloudflare/output
+	rm -rf ./garrote site/.cloudflare/output
 
 .PHONY: release-patch
 release-patch:

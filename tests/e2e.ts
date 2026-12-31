@@ -28,6 +28,7 @@ const GARROTE_BIN = path.resolve(process.env['GARROTE_BIN'] ?? './garrote');
 
 const EXIT_OK = 0;
 const EXIT_NOT_FOUND = 1;
+const EXIT_INVALID_ARGS = 2;
 const EXIT_PARTIAL_ERROR = 3;
 const EXIT_NEEDS_CONFIRMATION = 4;
 const EXIT_INTERRUPTED = 130;
@@ -297,6 +298,20 @@ function runGarrote(...args: string[]): SyncCommandResult {
   return runCommandSync([GARROTE_BIN, ...args]);
 }
 
+function listSocketOwners(...args: string[]): ListProcessJson[] {
+  const listed = runGarrote('list', '--json', ...args);
+  const report = parseListReport(listed.stdout);
+  const hasTarget = args.some(arg => !arg.startsWith('-'));
+  if (!hasTarget) {
+    expect(listed.exitCode).toBe(EXIT_OK);
+  } else if (report.hidden_ports.length > 0) {
+    expect(listed.exitCode).toBe(EXIT_PARTIAL_ERROR);
+  } else {
+    expect(listed.exitCode).toBe(report.processes.length > 0 ? EXIT_OK : EXIT_NOT_FOUND);
+  }
+  return report.processes;
+}
+
 function expectStdoutWriteError(...args: string[]): void {
   // Blood can reopen closed descriptors on /dev/null. Keep stdout open read-only.
   const res = runCommandSync(['/bin/sh', '-c', 'exec "$@" 1</dev/null', '_', GARROTE_BIN, ...args]);
@@ -321,7 +336,7 @@ async function waitExit(
 async function runPtyPrompt(
   args: string[],
   expectedPids: readonly number[],
-  response: string | readonly string[],
+  response: string | readonly string[] | ((rows: number[]) => string),
   exitTimeoutMs = 3000,
   followUpSend?: string
 ): Promise<{ exitCode: number; output: string; sentAt: number; exitedAt: number }> {
@@ -339,10 +354,7 @@ async function runPtyPrompt(
         output += decoder.decode(chunk, { stream: true });
         if (firstPromptOffset > 0) {
           if (output.includes('? ', firstPromptOffset)) nextPrompt.resolve();
-        } else if (
-          output.includes('? ') &&
-          expectedPids.every(pid => output.includes(String(pid)))
-        ) {
+        } else if (/^Ready to .+ these processes\? /mu.test(output)) {
           firstPromptOffset = output.length;
           firstPrompt.resolve();
         }
@@ -366,8 +378,21 @@ async function runPtyPrompt(
       if (!ready) throw new Error(`Missing PTY prompt in ${output}`);
     };
     await waitForPrompt(firstPrompt.promise);
+    const rows = Array.from(
+      output.matchAll(/^ *(\d+) *\| *(\d+) *\|/gmu),
+      ([, row, pid], index) => {
+        expect(Number(row)).toBe(index + 1);
+        return { row: Number(row), pid: Number(pid) };
+      }
+    );
+    const selected =
+      typeof response === 'function' ? rows.filter(r => expectedPids.includes(r.pid)) : rows;
+    expect(selected.map(r => r.pid).toSorted((a, b) => a - b)).toEqual(
+      expectedPids.toSorted((a, b) => a - b)
+    );
+    const answer = typeof response === 'function' ? response(selected.map(r => r.row)) : response;
     const sentAt = performance.now();
-    const chunks = typeof response === 'string' ? [response] : response;
+    const chunks = typeof answer === 'string' ? [answer] : answer;
     for (const [index, chunk] of chunks.entries()) {
       if (index > 0) await Bun.sleep(40);
       terminal.write(chunk);
@@ -911,4 +936,60 @@ describe('garrote live E2E', () => {
     await expectStillRunning(ca1);
     await expectStillRunning(ca2);
   });
+
+  test('udp:N finds connected IPv4 and IPv6 sockets by local port', async () => {
+    for (const family of [4, 6]) {
+      const ready = path.join(tmpdir, `udp${family}.port`);
+      const proc = spawnHelper([`--udp${family}`, ready]);
+      const target = `udp:${await waitFile(ready)}`;
+      const rows = listSocketOwners(target).filter(p => p.pid === proc.pid);
+      expect(rows.map(p => p.ports)).toEqual([[target]]);
+      expect(listSocketOwners('--ports').some(p => p.pid === proc.pid)).toBe(false);
+    }
+  });
+
+  test.each([
+    ['udp:N selects both owners of a dual-stack socket once despite duplicate fds', 'udp'],
+    ['--include-connected selects ESTABLISHED and CLOSE_WAIT once each, excluding peers', 'tcp'],
+  ] as const)(
+    '%s',
+    async (_title, protocol) => {
+      const ready = path.join(tmpdir, `${protocol}.owners`);
+      const parent = spawnHelper(['--socket-owners', ready]);
+      const [udpPort, tcpPort, ...owners] = (await waitFile(ready)).split(/\s+/u).map(Number);
+      expect(owners).toHaveLength(2);
+      const port = protocol === 'udp' ? udpPort : tcpPort;
+      const target = `${protocol}:${port}`;
+      const args = protocol === 'udp' ? [target] : ['--include-connected', `:${port}`];
+      const fixturePids = new Set([parent.pid, ...owners]);
+      for (const selector of ['--ports', `:${port}`]) {
+        expect(listSocketOwners(selector).filter(p => fixturePids.has(p.pid))).toEqual([]);
+      }
+      if (protocol === 'tcp') {
+        expect(runGarrote('--include-connected', '--json', `pid:${parent.pid}`).exitCode).toBe(
+          EXIT_INVALID_ARGS
+        );
+      }
+
+      const rows = listSocketOwners(...args).filter(p => fixturePids.has(p.pid));
+      expect(rows.map(p => p.pid).toSorted((a, b) => a - b)).toEqual(
+        owners.toSorted((a, b) => a - b)
+      );
+      for (const row of rows) {
+        expect(row.ppid).toBe(parent.pid);
+        expect(row.ports).toEqual([target]);
+      }
+
+      const { exitCode, output } = await runPtyPrompt(
+        ['-i', ...args],
+        owners,
+        numbers => `${numbers.join(',')}\r`
+      );
+      const hidden = /^port .+, PID hidden\./mu.test(output);
+      expect(exitCode).toBe(hidden ? EXIT_PARTIAL_ERROR : EXIT_OK);
+      expect(await waitUntil(() => owners.every(pid => !isAlive(pid)), 2000, 50)).toBe(true);
+      await expectStillRunning(parent);
+    },
+    15_000
+  );
 });

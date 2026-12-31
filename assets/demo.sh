@@ -14,7 +14,7 @@ fi
 vhs validate assets/demo.tape
 
 # Run Node natively so the process table on Apple Silicon omits Rosetta's extra arguments.
-demo=$(docker run --rm --init -d --network none -w /tmp node:20-alpine sleep 180)
+demo=$(docker run --rm --init -d --network none -w /tmp node:26-alpine sleep 180)
 trap 'docker rm -f "$demo" >/dev/null' EXIT
 
 docker exec -i "$demo" sh -e <<'JS'

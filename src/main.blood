@@ -103,7 +103,7 @@ priv fn run_kill_cmd(opts: KillOpts) -> u8 needs { Platform, std.sys.Stdio } {
         plan.unmatched = []
         plan.hidden_ports = []
         plan.pre_results = []
-        tree = refresh_confirmed_targets(mut plan, selection, opts.tree, mut port_refusals)
+        tree = refresh_confirmed_targets(mut plan, selection, opts.tree, opts.extra_ports, mut port_refusals)
         if Platform.is_interrupted() {
             emit_kill_interrupted(move plan, opts)
             return EXIT_INTERRUPTED
@@ -117,7 +117,7 @@ priv fn run_kill_cmd(opts: KillOpts) -> u8 needs { Platform, std.sys.Stdio } {
     }
 
     let targets = std.mem.take(mut plan.targets)
-    let exec = execute_kill(move targets, opts.policy, tree, move port_refusals)
+    let exec = execute_kill(move targets, opts.policy, tree, opts.extra_ports, move port_refusals)
     merge_skipped(mut plan.skipped, exec.skipped)
     if prompt_skip_count > 0u64 {
         plan.skipped = [plan.skipped[i].clone() for i in prompt_skip_count..plan.skipped.len()]

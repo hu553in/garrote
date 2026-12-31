@@ -273,10 +273,11 @@ priv fn revalidate_wave_targets(
     mut tracked: Vec<TrackedProc>,
     trigger_wave: BleedWave,
     tree: TreeMode,
+    extra_ports: ExtraPorts,
     mut skipped: Vec<SkippedJson>,
 ) -> SubtreeGuard needs { Platform } fails { Interrupted } {
     let expand_descendants = tree == .Expand
-    let snap = Platform.snapshot(.Processes)
+    let snap = Platform.snapshot(.Processes, ExtraPorts {})
     check_interrupted()?
     let now = Platform.now_ms()
     if snap.failed {
@@ -459,7 +460,7 @@ priv fn revalidate_wave_targets(
             mut skipped,
         )
         if !desc.is_empty() {
-            let fetched_ports = fetch_ports_by_pid([d.proc.pid for d in desc])
+            let fetched_ports = fetch_ports_by_pid([d.proc.pid for d in desc], extra_ports)
             for d in move desc {
                 d.ports = format_proc_ports(d.proc.pid, fetched_ports)
                 tracked.push(new_tracked(move d, move .Due(trigger_wave)))
@@ -512,9 +513,10 @@ priv fn dispatch_bleed_wave(
     wave: BleedWave,
     wait_budget_ms: u64,
     tree: TreeMode,
+    extra_ports: ExtraPorts,
     mut exec_skipped: Vec<SkippedJson>,
 ) -> bool needs { Platform } fails { Interrupted } {
-    let guard = revalidate_wave_targets(mut tracked, wave, tree, mut exec_skipped)?
+    let guard = revalidate_wave_targets(mut tracked, wave, tree, extra_ports, mut exec_skipped)?
     let (sig_num, next_phase): (i32, WaitPhase) = match wave {
         .Term => (std.sys.Signal.number(.Term), .T2),
         .Kill => (std.sys.SIGKILL, .Kill),
@@ -542,6 +544,7 @@ priv fn run_wait_loop(
     mut tracked: Vec<TrackedProc>,
     tree: TreeMode,
     t2_ms: u64,
+    extra_ports: ExtraPorts,
     mut exec_skipped: Vec<SkippedJson>,
 ) needs { Platform } fails { Interrupted } {
     let backoff = INITIAL_POLL_BACKOFF_MS
@@ -583,12 +586,12 @@ priv fn run_wait_loop(
 
         let sent_wave = false
         if any_due_term {
-            if dispatch_bleed_wave(mut tracked, .Term, t2_ms, tree, mut exec_skipped)? {
+            if dispatch_bleed_wave(mut tracked, .Term, t2_ms, tree, extra_ports, mut exec_skipped)? {
                 sent_wave = true
             }
         }
         if any_due_kill {
-            if dispatch_bleed_wave(mut tracked, .Kill, SIGKILL_WAIT_MS, tree, mut exec_skipped)? {
+            if dispatch_bleed_wave(mut tracked, .Kill, SIGKILL_WAIT_MS, tree, extra_ports, mut exec_skipped)? {
                 sent_wave = true
             }
         }
@@ -654,6 +657,7 @@ pub fn execute_kill(
     move targets: Vec<KillTarget>,
     policy: KillPolicy,
     tree: TreeMode,
+    extra_ports: ExtraPorts,
     move port_refusals: Map<ProcKey, KillResultJson>,
 ) -> EscalationOutcome needs { Platform } {
     let start_ms = Platform.now_ms()
@@ -693,7 +697,7 @@ pub fn execute_kill(
                         t.state = .Waiting { phase: .Kill, deadline_ms: Platform.now_ms() + SIGKILL_WAIT_MS }
                     }
                 }
-                run_wait_loop(mut tracked, .Off, 0u64, mut exec_skipped)?
+                run_wait_loop(mut tracked, .Off, 0u64, extra_ports, mut exec_skipped)?
             },
             .Bleed(timeout_ms) => {
                 let t1_ms = (timeout_ms * 3u64) / 8u64
@@ -727,7 +731,7 @@ pub fn execute_kill(
                     }
                 }
 
-                run_wait_loop(mut tracked, tree, t2_ms, mut exec_skipped)?
+                run_wait_loop(mut tracked, tree, t2_ms, extra_ports, mut exec_skipped)?
             },
         }
         false

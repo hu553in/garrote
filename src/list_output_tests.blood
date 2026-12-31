@@ -285,3 +285,62 @@ test "cli envelope: invalid --json error v1, sanitized human error, --version, -
         assert std.sys.Stdio.Capture.stderr_text()?.contains("usage: garrote")
     }
 }
+
+test "list: udp:N, --include-connected, ephemeral exclusion, and protocol-aware hidden ports" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState {}
+        st.procs.push(mk_proc(601, 1, "dns", "dns-server"))
+        st.procs.push(mk_proc(602, 1, "worker", "tcp-worker"))
+        st.procs.push(mk_proc(603, 1, "client", "tcp-client"))
+        st.ports = [
+            PortBinding { pid: 601, owner_uid: 501u32, kind: .Listen, local_port: 8080u16 },
+            PortBinding { pid: 601, owner_uid: 501u32, kind: .Datagram, local_port: 5353u16 },
+            PortBinding { pid: 601, owner_uid: 501u32, kind: .Datagram, local_port: 5354u16 },
+            PortBinding { pid: 602, owner_uid: 501u32, kind: .Connected, local_port: 3000u16 },
+            PortBinding { pid: 603, owner_uid: 501u32, kind: .Connected, local_port: 54321u16 },
+            PortBinding { pid: 0, owner_uid: 0u32, kind: .Listen, local_port: 443u16 },
+            PortBinding { pid: 0, owner_uid: 0u32, kind: .Connected, local_port: 443u16 },
+            PortBinding { pid: 0, owner_uid: 0u32, kind: .Datagram, local_port: 443u16 },
+        ]
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["list", "--ports", "--json"]) == 0u8
+        let def_rep = decode_list_stdout()?
+        assert [p.pid for p in def_rep.processes] == [601]
+        assert def_rep.processes[0u64].ports == ["tcp:8080"]
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["list", "--ports", "udp:5353", "--json"]) == 0u8
+        let udp_rep = decode_list_stdout()?
+        assert [p.pid for p in udp_rep.processes] == [601]
+        assert udp_rep.processes[0u64].ports == ["tcp:8080", "udp:5353"]
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["list", "--include-connected", ":3000", "--json"]) == 0u8
+        let conn_rep = decode_list_stdout()?
+        assert [p.pid for p in conn_rep.processes] == [602]
+        assert conn_rep.processes[0u64].ports == ["tcp:3000"]
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["list", ":3000", "--json"]) == 1u8
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["list", "--include-connected", ":443", "udp:443", "--json"]) == 3u8
+        let hid_rep = decode_list_stdout()?
+        assert hid_rep.status == .PartialError
+        assert hid_rep.hidden_ports.len() == 2u64
+        assert hid_rep.hidden_ports.any({ h => h.port == 443u16 && h.proto == "tcp" && h.owner_uid == 0u32 })
+        assert hid_rep.hidden_ports.any({ h => h.port == 443u16 && h.proto == "udp" && h.owner_uid == 0u32 })
+
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run_cli(["list", ":443"]) == 3u8
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("port :443 is listening")
+
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run_cli(["list", "--include-connected", ":443", "udp:443"]) == 3u8
+        let hid_err = std.sys.Stdio.Capture.stderr_text()?
+        assert hid_err.contains("port tcp:443 is in use")
+        assert hid_err.contains("port udp:443 is in use")
+        assert !hid_err.contains("is listening")
+    }
+}

@@ -24,7 +24,7 @@ test "cli list disambiguation and double-dash escape" {
     if c2 is .List(opts) {
         assert opts.json
         assert opts.targets.len() == 1u64
-        assert opts.targets[0u64].target == .Port(3000u16)
+        assert opts.targets[0u64].target == .Port(.Tcp(3000u16))
     } else {
         assert false
     }
@@ -60,20 +60,34 @@ test "cli list disambiguation and double-dash escape" {
 }
 
 test "cli targets explicit and short forms" {
-    let cmd = parse_args([":3000", "tcp:8080", "port:443", "12345", "pid:99", "node", "cmd:vite", "re:^api", "/worker.*/"])?
+    let cmd = parse_args([
+        ":3000",
+        "tcp:8080",
+        "port:443",
+        "udp:5353",
+        "12345",
+        "pid:99",
+        "node",
+        "cmd:vite",
+        "re:^api",
+        "/worker.*/",
+    ])?
     if cmd is .Kill(opts) {
-        assert opts.targets.len() == 9u64
-        assert opts.targets[0u64].target == .Port(3000u16)
+        assert opts.targets.len() == 10u64
+        assert opts.targets[0u64].target == .Port(.Tcp(3000u16))
         assert opts.targets[0u64].raw == ":3000"
-        assert opts.targets[1u64].target == .Port(8080u16)
+        assert opts.targets[1u64].target == .Port(.Tcp(8080u16))
         assert opts.targets[1u64].raw == "tcp:8080"
-        assert opts.targets[2u64].target == .Port(443u16)
-        assert opts.targets[3u64].target == .Pid(12345)
-        assert opts.targets[4u64].target == .Pid(99)
-        assert opts.targets[5u64].target == .Name("node")
-        assert opts.targets[6u64].target == .Cmd("vite")
-        assert opts.targets[7u64].target == .Regex("^api")
-        assert opts.targets[8u64].target == .Regex("worker.*")
+        assert opts.targets[2u64].target == .Port(.Tcp(443u16))
+        assert opts.targets[3u64].target == .Port(.Udp(5353u16))
+        assert opts.targets[3u64].raw == "udp:5353"
+        assert opts.targets[4u64].target == .Pid(12345)
+        assert opts.targets[5u64].target == .Pid(99)
+        assert opts.targets[6u64].target == .Name("node")
+        assert opts.targets[7u64].target == .Cmd("vite")
+        assert opts.targets[8u64].target == .Regex("^api")
+        assert opts.targets[9u64].target == .Regex("worker.*")
+        assert opts.extra_ports == ExtraPorts { udp: [5353u16], connected: [] }
     } else {
         assert false
     }
@@ -84,6 +98,61 @@ test "cli targets explicit and short forms" {
         assert opts.targets[0u64].target == .Cmd("vite")
     } else {
         assert false
+    }
+}
+
+test "cli udp bounds and --include-connected validation across kill and list" {
+    if parse_args(["--include-connected", ":3000", "tcp:3000", "port:8080", "udp:5353", "udp:5353"])? is .Kill(opts) {
+        assert opts.extra_ports == ExtraPorts { udp: [5353u16], connected: [3000u16, 8080u16] }
+    } else {
+        assert false
+    }
+
+    let list_cases: Vec<Vec<str>> = [
+        ["--include-connected", "list", ":3000"],
+        ["list", "--include-connected", "tcp:3000"],
+        ["list", "--ports", "--include-connected", "port:3000"],
+    ]
+    for args in list_cases {
+        if parse_args(args)? is .List(opts) {
+            assert opts.extra_ports == ExtraPorts { udp: [], connected: [3000u16] }
+        } else {
+            assert false
+        }
+    }
+
+    for (raw, port) in [("udp:1", 1u16), ("udp:65535", 65535u16)] {
+        if parse_args([raw.clone()])? is .Kill(opts) {
+            assert opts.extra_ports == ExtraPorts { udp: [port], connected: [] }
+        } else {
+            assert false
+        }
+    }
+
+    assert_cli_err(["udp:"])
+    assert_cli_err(["udp:0"])
+    assert_cli_err(["udp:65536"])
+    assert_cli_err(["udp:+5353"])
+    assert_cli_err(["udp:dns"])
+    assert_cli_err(["--include-connected"])
+    assert_cli_err(["--include-connected", "node"])
+    assert_cli_err(["--include-connected", "pid:123"])
+    assert_cli_err(["--include-connected", "udp:5353"])
+    assert_cli_err(["list", "--include-connected"])
+    assert_cli_err(["list", "--ports", "--include-connected"])
+    assert_cli_err(["--include-connected", "list", "udp:5353"])
+
+    let json_err_cases: Vec<Vec<str>> = [
+        ["--include-connected", "--json", "udp:5353"],
+        ["list", "--include-connected", "--json"],
+    ]
+    for args in json_err_cases {
+        if expect_err(args) is .Some(err) {
+            assert err.json
+            assert err.message.contains("--include-connected")
+        } else {
+            assert false
+        }
     }
 }
 
@@ -148,7 +217,6 @@ test "cli conflicts, unsupported flags, invalid pid/port/regex, json prescan" {
     assert_cli_err(["--json", "-q", ":3000"])
     assert_cli_err(["list", "-9"])
     assert_cli_err(["--ports", ":3000"])
-    assert_cli_err(["udp:5353"])
 
     assert_cli_err(["0"])
     assert_cli_err(["1"])

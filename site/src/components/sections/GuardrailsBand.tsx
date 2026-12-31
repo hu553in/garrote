@@ -2,10 +2,19 @@ import { GUARDRAIL_ITEMS } from '../../content/site-content';
 import { Band } from '../ui/Band';
 
 const GUARDRAILS_RAIL = (
-  <p>
-    <code>--force</code> skips the wait before SIGKILL. The same process and permission checks still
-    apply.
-  </p>
+  <>
+    <p>
+      With a UDP target or <code>--include-connected</code>, multiple direct matches require
+      confirmation or <code>--yes</code>.
+    </p>
+    <p>
+      After you confirm, Garrote rechecks port ownership. A new owner never inherits your selection.
+    </p>
+    <p>
+      <code>--force</code> skips the wait before SIGKILL. All process and permission checks still
+      apply.
+    </p>
+  </>
 );
 
 export function GuardrailsBand() {

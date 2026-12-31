@@ -6,12 +6,12 @@
 [![Garrote project score on HOL](https://img.shields.io/endpoint?url=https%3A%2F%2Fhol.org%2Fapi%2Fregistry%2Fbadges%2Fblood%2Fawesome-garrote)](https://hol.org/registry/blood-lang/awesome-garrote)
 
 A native process and port killer for macOS and Linux, written in [Blood](https://blood-lang.org).
-Target a TCP port, PID, process name, command line, or regex.
+Target a TCP or UDP port, PID, process name, command line, or regex.
 
 ![Garrote lists TCP listeners, frees port 3000, then stops the API on port 8080 and its worker.](assets/demo.gif)
 
-- **Free a port.** Run `garrote :3000` to stop the processes listening on TCP port 3000. Garrote
-  reads `sysctl` and `libproc` on macOS and `/proc` on Linux.
+- **Free a port.** Use `garrote :3000` for TCP listeners or `garrote udp:9000` for local UDP
+  sockets. Garrote reads `sysctl` and `libproc` on macOS and `/proc` on Linux.
 - **Give processes time to exit.** By default, `--bleed` sends `SIGINT` and waits up to 1.5s, then
   sends `SIGTERM` and waits up to 2.5s. It sends `SIGKILL` only if the process is still running and
   waits up to 1s for exit. If the process ignores `SIGINT`, Garrote starts with `SIGTERM`.
@@ -69,6 +69,8 @@ from anywhere.
 
 ```bash
 garrote :3000                          # free TCP port 3000 with --bleed escalation
+garrote list udp:9000                  # find processes using local UDP port 9000
+garrote --include-connected :3000      # also match local TCP ESTABLISHED and CLOSE_WAIT on port 3000
 garrote node                           # kill 1 match, or prompt on >1 (exit 4 in non-TTY without --yes)
 garrote --tree :3000                   # stop the listeners and their descendants
 garrote list --ports                   # list processes listening on TCP ports
@@ -81,11 +83,16 @@ garrote -s HUP pid:12345               # send SIGHUP to a PID (e.g. nginx master
 | Input                                          | Meaning                                                         |
 | ---------------------------------------------- | --------------------------------------------------------------- |
 | `:3000`, `port:3000`, `tcp:3000`               | Processes listening on TCP port `3000`                          |
+| `udp:9000`                                     | Processes with a bound or connected socket on UDP port `9000`   |
 | `12345`, `pid:12345`                           | Exact PID from `2` to `2147483647`                              |
 | `node`, `name:node`                            | Case-insensitive substring on process name                      |
 | `cmd:vite`, or bare text with `-f` or `--full` | Case-insensitive substring on full command line                 |
 | `/^node.*api$/`, `re:^node.*api$`              | Regular expression on full command line                         |
 | `garrote -- list`, `garrote -9 -- list`        | Target `list` (name substring) instead of the `list` subcommand |
+
+Port targets match the local end of a socket. Use `--include-connected` with an explicit TCP target
+to match `ESTABLISHED` and `CLOSE_WAIT` sockets too. This works for both listing and stopping
+processes. On its own, `garrote list --ports` shows TCP listeners.
 
 ### Exit codes
 
@@ -98,14 +105,18 @@ garrote -s HUP pid:12345               # send SIGHUP to a PID (e.g. nginx master
 | `4`   | Confirmation required without a TTY or in JSON mode. No signals sent.                                      |
 | `130` | Interrupted by `Ctrl-C`.                                                                                   |
 
-If a name, command line, or regex matches several eligible processes, Garrote asks which ones to
-stop. Use `--dry-run` to preview them or `--yes` to confirm all. A port can match several listeners
-without prompting. With `-i --tree`, choosing all includes new descendants. Choosing numbers limits
-the operation to the selected rows.
+Garrote asks which processes to stop when a name, command line, or regex matches several eligible
+processes. With `udp:<port>` or `--include-connected`, it asks whenever the command matches more
+than one eligible process directly. Each process counts once, before `--tree` adds descendants.
+Plain TCP targets can still stop multiple listeners without prompting.
 
-After you confirm, Garrote rechecks selected listeners. If a running process no longer listens on
-any port it matched, Garrote skips it and exits `3` unless another target or a confirmed tree also
-selects it. A new listener doesn't inherit the selection.
+Use `--dry-run` to preview matches or `--yes` to confirm all. With `--tree`, choosing all includes
+new descendants. Choosing numbers limits the operation to the selected rows.
+
+After confirmation, Garrote rechecks port ownership using the same protocol and socket states. If a
+running process no longer matches any of its selected ports, Garrote skips it and exits `3` unless
+another target or a confirmed tree also selects it. If the process has already exited, Garrote exits
+`0` unless another error occurred. A new port owner doesn't inherit the selection.
 
 If the chain of parent processes is incomplete, Garrote blocks targets it cannot rule out as
 ancestors. On Linux, processes started after the oldest visible parent in the chain remain eligible.
@@ -162,6 +173,9 @@ make check
   `dist/garrote-linux-x64` on macOS, or set `GARROTE_BIN` to its absolute path.
 
 ### Releases
+
+Configure Git to sign commits with a key GitHub recognizes. You need permission to push to `main`
+and create `v*` tags.
 
 Start from a clean `main` checkout tracking `origin/main`. Release It! calculates the next version
 from Git tags.

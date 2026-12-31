@@ -3,7 +3,7 @@
   "specVersion": "1.2.0",
   "name": "garrote",
   "kind": "cli-tool",
-  "summary": "Garrote stops processes by TCP port, PID, name, or command line on macOS and Linux.",
+  "summary": "Garrote finds and stops processes by TCP or UDP port, PID, name, command line, or regex on macOS and Linux.",
   "url": "https://github.com/hu553in/garrote",
   "license": "MIT",
   "platforms": ["linux", "macos"],

@@ -30,6 +30,9 @@ priv fn build_cli_spec() -> GarroteCliSpec {
     let _ = cli.arg(mut spec, cli.ROOT_CMD, "full", .Flag, cli.Attrs {
         role: .Flag { short: "f", long: "full" },
     })
+    let _ = cli.arg(mut spec, cli.ROOT_CMD, "include_connected", .Flag, cli.Attrs {
+        role: .Flag { long: "include-connected" },
+    })
 
     let kill_cmd = cli.default_sub(mut spec, cli.ROOT_CMD, "")
     let _ = cli.arg(mut spec, kill_cmd, "bleed", .Flag, cli.Attrs {
@@ -257,11 +260,11 @@ priv fn parse_target(raw: str, full: bool) -> TargetSpec fails { ParseMsg } {
         fail parse_fail("empty target")
     }
     let target: Target = if strip_prefix_view(raw, "port:") is .Some(rest) {
-        .Port(parse_port_str(rest)?)
+        .Port(.Tcp(parse_port_str(rest)?))
     } else if strip_prefix_view(raw, "tcp:") is .Some(rest) {
-        .Port(parse_port_str(rest)?)
-    } else if raw.starts_with("udp:") {
-        fail parse_fail("udp: targets are not supported. Use tcp: or :<port> for TCP listeners.")
+        .Port(.Tcp(parse_port_str(rest)?))
+    } else if strip_prefix_view(raw, "udp:") is .Some(rest) {
+        .Port(.Udp(parse_port_str(rest)?))
     } else if strip_prefix_view(raw, "pid:") is .Some(rest) {
         .Pid(parse_pid_str(rest)?)
     } else if strip_prefix_view(raw, "name:") is .Some(rest) {
@@ -278,7 +281,7 @@ priv fn parse_target(raw: str, full: bool) -> TargetSpec fails { ParseMsg } {
         validate_regex(pat)?
         .Regex(pat.to_owned())
     } else if strip_prefix_view(raw, ":") is .Some(rest) {
-        .Port(parse_port_str(rest)?)
+        .Port(.Tcp(parse_port_str(rest)?))
     } else if is_ascii_digits(raw) {
         .Pid(parse_pid_str(raw)?)
     } else if raw.len() >= 2u64 && raw.starts_with("/") && raw.ends_with("/") {
@@ -299,6 +302,21 @@ priv fn parse_targets(raw_targets: Vec<str>, full: bool) -> Vec<TargetSpec> fail
         targets.push(parse_target(raw, full)?)
     }
     targets
+}
+
+priv fn build_extra_ports(targets: Vec<TargetSpec>, include_connected: bool) -> ExtraPorts fails { ParseMsg } {
+    let ports = ExtraPorts {}
+    for spec in targets {
+        match spec.target {
+            .Port(.Udp(n)) if !ports.udp.contains(n) => ports.udp.push(n),
+            .Port(.Tcp(n)) if include_connected && !ports.connected.contains(n) => ports.connected.push(n),
+            _ => (),
+        }
+    }
+    if include_connected && ports.connected.is_empty() {
+        fail parse_fail("--include-connected requires an explicit TCP port target (:N, port:N, or tcp:N)")
+    }
+    ports
 }
 
 priv fn format_cli_usage_error(msg: str) -> str {
@@ -336,17 +354,20 @@ pub fn parse_args(args: Vec<str>) -> Command fails { CliError } {
     let json = has_flag(m, cli.ROOT_CMD, "json")
     let tree = has_flag(m, cli.ROOT_CMD, "tree")
     let full = has_flag(m, cli.ROOT_CMD, "full")
+    let include_connected = has_flag(m, cli.ROOT_CMD, "include_connected")
 
     try {
         let sub = cli.chosen(m, cli.ROOT_CMD)
         if sub == cfg.list_cmd {
             let ports_only = has_flag(m, cfg.list_cmd, "ports")
             let targets = parse_targets(cli.texts(m, cfg.list_cmd, "targets"), full)?
+            let extra_ports = build_extra_ports(targets, include_connected)?
             return .List(ListOpts {
                 ports_only: ports_only,
                 tree: tree,
                 full: full,
                 json: json,
+                extra_ports: extra_ports,
                 targets: targets,
             })
         }
@@ -378,6 +399,7 @@ pub fn parse_args(args: Vec<str>) -> Command fails { CliError } {
                 "missing target: pass a port (:3000), PID, or name, or run 'garrote list --ports'",
             )
         }
+        let extra_ports = build_extra_ports(targets, include_connected)?
 
         let policy: KillPolicy = if force {
             .Force
@@ -396,6 +418,7 @@ pub fn parse_args(args: Vec<str>) -> Command fails { CliError } {
             dry_run: dry_run,
             json: json,
             quiet: quiet,
+            extra_ports: extra_ports,
             targets: targets,
         })
     } catch {

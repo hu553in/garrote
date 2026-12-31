@@ -16,12 +16,14 @@ import {
 function renderLlmsTxt(): string {
   return `# Garrote
 
-> Garrote finds and stops processes by TCP port, PID, name, command line, or regex. Use \`--dry-run\` to preview matches and \`--json\` for JSON v1.
+> Garrote finds and stops processes by TCP or UDP port, PID, name, command line, or regex. Use \`--dry-run\` to preview matches and \`--json\` for JSON v1.
 
 Version v${SITE_META.version}, pre-alpha (expect bugs), targeting ${SITE_META.platforms}.
 
 Quick commands:
 - Free a TCP port: \`garrote :3000\`
+- Inspect a local UDP port: \`garrote list udp:9000\`
+- Include local TCP ESTABLISHED and CLOSE_WAIT sockets: \`garrote --include-connected :3000\`
 - Inspect listening ports as JSON: \`garrote list --ports --json\`
 - Preview kill plan without sending signals: \`garrote --dry-run --json :3000\`
 - Preview a listener and its descendants: \`garrote --tree --dry-run :3000\`
@@ -95,13 +97,18 @@ garrote -h | --help | -V | --version
 
 ### Target resolution
 
-Garrote deduplicates matches by \`(pid, start_token)\`. If a name, command line, or regex matches several eligible processes, Garrote prompts on a TTY. Without a TTY or with \`--json\`, it exits \`4\` unless you pass \`--yes\`. PID and port targets skip this prompt, even if a port has multiple listeners. A dry run never prompts.
+Garrote counts each eligible process once by \`(pid, start_token)\` before \`--tree\` adds descendants. Port targets always refer to the local end of a socket.
 
-After you confirm, Garrote rechecks selected listeners. If a running process no longer listens on any port it matched, Garrote skips it and exits \`3\` unless another target or a confirmed tree also selects it. A new listener doesn't inherit the selection.
+When stopping processes, Garrote asks for confirmation if a name, command line, or regex matches several eligible processes. With \`udp:<port>\` or \`--include-connected\`, it asks if the entire command matches more than one eligible process directly. Plain TCP targets can stop multiple listeners without prompting.
+
+Use \`--yes\` to confirm all matches. If confirmation is required without a TTY or with \`--json\`, Garrote exits \`4\` without sending signals. A dry run never prompts.
+
+After confirmation, Garrote rechecks port ownership using the same protocol and socket states. If a running process no longer matches any of its selected ports, Garrote skips it and exits \`3\` unless another target or a confirmed tree also selects it. If the process has already exited, Garrote exits \`0\` unless another error occurred. A new port owner doesn't inherit the selection.
 
 | Syntax | Shorthand | Meaning |
 | --- | --- | --- |
-| \`port:3000\`, \`tcp:3000\` | \`:3000\` | Processes listening on TCP port 3000 (\`LISTEN\`) |
+| \`port:3000\`, \`tcp:3000\` | \`:3000\` | Processes listening on TCP port 3000 (\`LISTEN\`). Add \`--include-connected\` to also match local \`ESTABLISHED\` and \`CLOSE_WAIT\` sockets. |
+| \`udp:9000\` | None | Processes with a bound or connected socket on local UDP port 9000 (IPv4 or IPv6). |
 | \`pid:12345\` | \`12345\` | Exact PID from \`2\` to \`2147483647\`. PID \`<= 1\` exits \`2\`. |
 | \`name:node\` | \`node\` | Case-insensitive substring on process name (bare text switches to \`cmdline\` with \`-f\` or \`--full\`) |
 | \`cmd:vite\` | None | Case-insensitive substring on full command line |
@@ -115,6 +122,7 @@ After you confirm, Garrote rechecks selected listeners. If a running process no 
 | \`-9\`, \`--force\` | Off | Skip escalation, send \`SIGKILL\` immediately, wait up to 1000ms for exit |
 | \`-s\`, \`--signal <SIG>\` | Unset | Send one signal (\`HUP\`, \`INT\`, \`QUIT\`, \`KILL\`, \`USR1\`, \`USR2\`, \`TERM\`, optional \`SIG\` prefix, or \`1..31\`) and exit without waiting |
 | \`--timeout <DUR>\` | \`4s\` | Escalation budget from \`100ms\` to \`24h\`, such as \`500ms\`, \`10s\`, or \`1m\` |
+| \`--include-connected\` | Off | Also match local TCP \`ESTABLISHED\` and \`CLOSE_WAIT\` sockets on targeted TCP ports. Requires an explicit TCP port target. |
 | \`-t\`, \`--tree\` | Off | Include \`ppid\` descendants recursively (with stage rescans under \`--bleed\` and parent-first \`SIGKILL\`). Selecting numbered rows at a TTY prompt disables further descendant expansion. |
 | \`-f\`, \`--full\` | Off | Match bare text targets against full \`cmdline\` and disable output truncation |
 | \`-y\`, \`--yes\` | Off | Confirm all matches without prompting |
@@ -128,6 +136,7 @@ After you confirm, Garrote rechecks selected listeners. If a running process no 
 The following flag combinations exit \`2\`.
 
 - \`--bleed\`, \`-9\` or \`--force\`, and \`-s\` or \`--signal\` are mutually exclusive. \`--timeout\` only applies to \`--bleed\`.
+- \`--include-connected\` requires at least one explicit TCP port target (\`:N\`, \`port:N\`, or \`tcp:N\`) on both kill and \`list\`.
 - \`-y\` or \`--yes\` conflicts with \`-i\` or \`--interactive\`.
 - \`--json\` conflicts with \`-i\` or \`--interactive\` and \`-q\` or \`--quiet\`.
 
@@ -135,7 +144,8 @@ The following flag combinations exit \`2\`.
 
 | Flag | Default | Behavior |
 | --- | --- | --- |
-| \`--ports\` | Off | Show only processes listening on TCP ports (\`LISTEN\`) |
+| \`--ports\` | Off | Show only port owners. By default, \`list --ports\` shows TCP listeners. |
+| \`--include-connected\` | Off | Also match local TCP \`ESTABLISHED\` and \`CLOSE_WAIT\` sockets on targeted TCP ports. Accepted before or after \`list\`. |
 | \`-t\`, \`--tree\` | Off | Render the full process tree, or descendant subtrees under matched targets |
 | \`-f\`, \`--full\` | Off | Match bare text filters against full \`cmdline\` and disable output truncation |
 | \`--json\` | Off | Emit JSON v1 \`list\` payload including \`hidden_ports\` and \`inaccessible_count\` |
@@ -155,7 +165,7 @@ If the parent chain is incomplete, Garrote blocks potential ancestors with \`blo
 
 The daemon check covers \`WindowServer\`, \`loginwindow\`, \`kernel_task\`, \`coreaudiod\`, and \`opendirectoryd\` on macOS, and \`systemd-journald\`, \`systemd-journal\`, \`dbus-daemon\`, \`sshd\`, \`sshd-session\`, and \`sshd-auth\` on Linux. Before the first signal, protected matches appear in \`skipped[]\`. If a process becomes protected after a signal, its result is \`blocked_guardrail\`.
 
-Garrote reports the owner UID on \`EPERM\`. Linux can also report a listening port without a visible PID in \`hidden_ports[]\`. A process that Garrote cannot inspect during discovery can be absent from matches. The diagnostic \`inaccessible_count\` alone does not change the exit code. With no targets, \`garrote list --ports\` can return \`0\` even with hidden listeners. If you need elevated access and sudo cannot find Garrote, use its full path. Review the matches with \`--dry-run\` first.
+Garrote reports the owner UID on \`EPERM\`. Linux can also report an open TCP or UDP port without a visible PID in \`hidden_ports[]\`. A process that Garrote cannot inspect during discovery can be absent from matches. The diagnostic \`inaccessible_count\` alone does not change the exit code. With no targets, \`garrote list --ports\` can return \`0\` even with hidden listeners. If you need elevated access and sudo cannot find Garrote, use its full path. Review the matches with \`--dry-run\` first.
 
 ## JSON v1 contract
 
@@ -193,8 +203,9 @@ Example: \`garrote :3000 :8080 --json\`.
 \`results[].outcome\` values:
 - Non-error outcomes: \`"killed"\`, \`"signal_sent"\`, \`"would_kill"\`, \`"needs_confirmation"\`, \`"exited_before_signal"\`, \`"interrupted"\`.
 - Error outcomes: \`"permission_denied"\`, \`"blocked_guardrail"\`, \`"zombie"\`, \`"survived_sigkill"\`, \`"signal_failed"\`.
+- \`ports[]\` entries (on both \`kill\` and \`list\`): \`"tcp:<port>"\` or \`"udp:<port>"\`. Garrote shows visible TCP listeners. It adds UDP and connected TCP ports only when explicitly targeted.
 - \`skipped[]\` entries: \`{"pid": number, "name": string, "reason": "self" | "ancestor" | "protected_daemon"}\`.
-- \`hidden_ports[]\` entries: \`{"port": number, "proto": "tcp", "owner_uid": number, "hint": string}\`.
+- \`hidden_ports[]\` entries: \`{"port": number, "proto": "tcp" | "udp", "owner_uid": number, "hint": string}\`.
 
 \`status\` precedence for \`kill\`:
 1. \`"interrupted"\` (exit \`130\`) when \`SIGINT\` arrives during target resolution or signal execution (\`SIGINT\` during a TTY confirmation prompt also exits \`130\` without JSON output).
@@ -202,7 +213,7 @@ Example: \`garrote :3000 :8080 --json\`.
 3. \`"not_found"\` (exit \`1\`) when nothing matched and no blocked, skipped, or hidden-port entries exist.
 4. \`"partial_error"\` (exit \`3\`) when zero killable targets remain because all matches were blocked, zombies, skipped, or hidden ports.
 5. Under \`--dry-run\`, which bypasses confirmation, \`"partial_error"\` (exit \`3\`) when \`hidden_ports\` or error results exist, otherwise \`"dry_run"\` (exit \`0\`).
-6. \`"needs_confirmation"\` (exit \`4\`) for an ambiguous match without \`--yes\`. This takes precedence over hidden ports and per-target errors. No signals are sent.
+6. \`"needs_confirmation"\` (exit \`4\`) when [target resolution](#target-resolution) requires confirmation and \`--yes\` is absent. This takes precedence over hidden ports and per-target errors. No signals are sent.
 7. After execution, \`"partial_error"\` (exit \`3\`) when \`hidden_ports\` is non-empty or any result has an error \`outcome\`. Otherwise \`"ok"\` (exit \`0\`). Skipped guardrailed matches, such as \`ancestor\` or \`protected_daemon\`, appear in \`skipped\`.
 
 ### List
@@ -259,8 +270,8 @@ Example: \`garrote --json 1\` (exit \`2\`).
 | --- | --- |
 | \`0\` | Success, \`--dry-run\` ok, canceled TTY prompt (\`n\`, empty Enter, or \`Ctrl-D\`), \`list\` without targets, or partial multi-target match (stderr warning in text mode, \`unmatched[]\` in \`--json\` mode) |
 | \`1\` | No matching targets found |
-| \`2\` | Missing or invalid CLI arguments, conflicting flags, invalid PID, port, regex, or signal, or \`--timeout\` outside \`100ms\` to \`24h\` |
-| \`3\` | Process enumeration failed, a targeted Linux listener had a hidden PID, all matches were skipped, or a target was blocked, already a zombie, denied permission, failed to receive a signal, or survived \`SIGKILL\`. TTY and stdout errors also exit \`3\`, except for broken pipes (\`EPIPE\`). |
+| \`2\` | Missing or invalid CLI arguments, conflicting flags, \`--include-connected\` without an explicit TCP port target, invalid PID, port, regex, or signal, or \`--timeout\` outside \`100ms\` to \`24h\` |
+| \`3\` | Process enumeration failed, a targeted Linux port had a hidden PID, all matches were skipped, or a target was blocked, already a zombie, denied permission, failed to receive a signal, or survived \`SIGKILL\`. TTY and stdout errors also exit \`3\`, except for broken pipes (\`EPIPE\`). |
 | \`4\` | Confirmation required without a TTY or in JSON mode. See [Target resolution](#target-resolution) and [Kill flags](#kill-flags). |
 | \`130\` | Interrupted by user (\`Ctrl-C\`, \`SIGINT\`) |
 

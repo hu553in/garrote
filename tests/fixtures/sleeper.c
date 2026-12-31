@@ -1,9 +1,17 @@
 #define _POSIX_C_SOURCE 200809L
+#if defined(__APPLE__)
+#define _DARWIN_C_SOURCE
+#else
+#define _DEFAULT_SOURCE
+#endif
 
+#include <arpa/inet.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -87,6 +95,100 @@ static pid_t spawn_sleep_child(char *self_path, char *token, char *index_arg) {
         exec_self(self_path, child_argv);
     }
     return pid;
+}
+
+static int run_connected_udp(const char *ready_path, int family) {
+    struct sockaddr_in v4 = {
+        .sin_family = AF_INET, .sin_port = htons(9), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    struct sockaddr_in6 v6 = {
+        .sin6_family = AF_INET6, .sin6_port = htons(9), .sin6_addr = in6addr_loopback};
+    struct sockaddr *addr = family == AF_INET ? (struct sockaddr *)&v4 : (struct sockaddr *)&v6;
+    socklen_t len = family == AF_INET ? sizeof(v4) : sizeof(v6);
+    int fd = socket(family, SOCK_DGRAM, 0);
+    if (fd < 0 || connect(fd, addr, len) != 0 || getsockname(fd, addr, &len) != 0) {
+        return 1;
+    }
+
+    char buf[16];
+    unsigned port = ntohs(family == AF_INET ? v4.sin_port : v6.sin6_port);
+    snprintf(buf, sizeof(buf), "%u", port);
+    if (write_text_file(ready_path, buf) != 0) {
+        return 1;
+    }
+    sleep_forever();
+    return 0;
+}
+
+static int run_socket_owners(const char *ready_path) {
+    struct sockaddr_in6 datagram = {.sin6_family = AF_INET6};
+    socklen_t udp_len = sizeof(datagram);
+    int udp = socket(AF_INET6, SOCK_DGRAM, 0);
+    int v6_only = 0;
+    if (udp < 0 || setsockopt(udp, IPPROTO_IPV6, IPV6_V6ONLY, &v6_only, sizeof(v6_only)) != 0 ||
+        bind(udp, (struct sockaddr *)&datagram, udp_len) != 0 ||
+        getsockname(udp, (struct sockaddr *)&datagram, &udp_len) != 0) {
+        return 1;
+    }
+
+    struct sockaddr_in server = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t tcp_len = sizeof(server);
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    int lifetime[2];
+    if (listener < 0 || bind(listener, (struct sockaddr *)&server, tcp_len) != 0 ||
+        listen(listener, 2) != 0 ||
+        getsockname(listener, (struct sockaddr *)&server, &tcp_len) != 0 || pipe(lifetime) != 0) {
+        return 1;
+    }
+
+    install_handler(SIGCHLD, SIG_IGN);
+    enum { ESTABLISHED_OWNER, CLOSE_WAIT_OWNER, OWNER_COUNT };
+    int clients[OWNER_COUNT];
+    pid_t owners[OWNER_COUNT];
+    for (int i = 0; i < OWNER_COUNT; i++) {
+        clients[i] = socket(AF_INET, SOCK_STREAM, 0);
+        if (clients[i] < 0 || connect(clients[i], (struct sockaddr *)&server, tcp_len) != 0) {
+            return 1;
+        }
+        int accepted = accept(listener, NULL, NULL);
+        char byte;
+        if (accepted < 0 || (i == CLOSE_WAIT_OWNER && (shutdown(clients[i], SHUT_WR) != 0 ||
+                                                       read(accepted, &byte, 1) != 0))) {
+            return 1;
+        }
+        owners[i] = fork();
+        if (owners[i] < 0) {
+            return 1;
+        }
+        if (owners[i] == 0) {
+            close(lifetime[1]);
+            close(listener);
+            for (int j = 0; j <= i; j++) {
+                close(clients[j]);
+            }
+            if (dup(udp) < 0 || dup(accepted) < 0 || write(accepted, "!", 1) != 1) {
+                _exit(1);
+            }
+            (void)read(lifetime[0], &byte, 1);
+            _exit(0);
+        }
+        close(accepted);
+        if (read(clients[i], &byte, 1) != 1) {
+            return 1;
+        }
+    }
+    close(lifetime[0]);
+    close(listener);
+    close(udp);
+
+    char buf[96];
+    int n = snprintf(buf, sizeof(buf), "%u %u %ld %ld", (unsigned)ntohs(datagram.sin6_port),
+                     (unsigned)ntohs(server.sin_port), (long)owners[ESTABLISHED_OWNER],
+                     (long)owners[CLOSE_WAIT_OWNER]);
+    if (n <= 0 || (size_t)n >= sizeof(buf) || write_text_file(ready_path, buf) != 0) {
+        return 1;
+    }
+    sleep_forever();
+    return 0;
 }
 
 int main(int argc, char **argv) {
@@ -207,6 +309,15 @@ int main(int argc, char **argv) {
             return 1;
         }
         sleep_forever();
+    }
+    if (strcmp(mode, "--udp4") == 0 && argc == 3) {
+        return run_connected_udp(argv[2], AF_INET);
+    }
+    if (strcmp(mode, "--udp6") == 0 && argc == 3) {
+        return run_connected_udp(argv[2], AF_INET6);
+    }
+    if (strcmp(mode, "--socket-owners") == 0 && argc == 3) {
+        return run_socket_owners(argv[2]);
     }
     if (strcmp(mode, "--sleep-ready") == 0 && argc >= 3) {
         if (write_text_file(argv[2], "ok") != 0) {

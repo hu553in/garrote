@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <libproc.h>
 #include <limits.h>
+#include <netinet/in.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -24,6 +25,10 @@ static const int32_t GARROTE_TOKEN_UNAVAILABLE = -1;
 static const int32_t GARROTE_TOKEN_EXITED = 0;
 static const int32_t GARROTE_TOKEN_OK = 1;
 
+static const uint16_t GARROTE_PORT_LISTEN = 0u;
+static const uint16_t GARROTE_PORT_CONNECTED = 1u;
+static const uint16_t GARROTE_PORT_DATAGRAM = 2u;
+
 typedef struct {
     int32_t pid;
     int32_t ppid;
@@ -40,8 +45,15 @@ typedef struct {
     int32_t pid;
     uint32_t owner_uid;
     uint16_t local_port;
-    uint16_t _pad;
+    uint16_t kind;
 } GarroteMacPort;
+
+typedef struct {
+    const uint16_t *udp_ports;
+    size_t udp_count;
+    const uint16_t *connected_ports;
+    size_t connected_count;
+} PortFilter;
 
 typedef struct {
     GarroteMacProc meta;
@@ -71,13 +83,25 @@ static void free_snapshot(MacSnapshot *snap) {
     free(snap);
 }
 
+static bool contains_u16(const uint16_t *list, size_t count, uint16_t value) {
+    if (!list || count == 0u) {
+        return false;
+    }
+    for (size_t i = 0; i < count; i++) {
+        if (list[i] == value) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static int push_port_dedup(MacSnapshot *snap, GarroteMacPort port) {
     for (size_t i = snap->port_len; i > 0; i--) {
         const GarroteMacPort *p = &snap->ports[i - 1];
         if (p->pid != port.pid) {
             break;
         }
-        if (p->local_port == port.local_port) {
+        if (p->local_port == port.local_port && p->kind == port.kind) {
             return 1;
         }
     }
@@ -312,7 +336,7 @@ static int read_optional_cmdline(const struct kinfo_proc *kp, uid_t self_euid, s
 }
 
 static int scan_pid_ports(MacSnapshot *snap, pid_t pid, uint32_t uid, struct proc_fdinfo **fd_buf,
-                          size_t *fd_cap_bytes) {
+                          size_t *fd_cap_bytes, const PortFilter *filter) {
     if (*fd_cap_bytes == 0) {
         *fd_cap_bytes = 512 * sizeof(struct proc_fdinfo);
         *fd_buf = (struct proc_fdinfo *)malloc(*fd_cap_bytes);
@@ -376,26 +400,43 @@ static int scan_pid_ports(MacSnapshot *snap, pid_t pid, uint32_t uid, struct pro
         if (fam != AF_INET && fam != AF_INET6) {
             continue;
         }
-        if (si.psi.soi_kind != SOCKINFO_TCP) {
+        const struct in_sockinfo *ip;
+        uint16_t kind;
+        if (si.psi.soi_kind == SOCKINFO_TCP) {
+            int state = si.psi.soi_proto.pri_tcp.tcpsi_state;
+            if (state == TSI_S_LISTEN) {
+                kind = GARROTE_PORT_LISTEN;
+            } else if (filter->connected_count > 0u &&
+                       (state == TSI_S_ESTABLISHED || state == TSI_S__CLOSE_WAIT)) {
+                kind = GARROTE_PORT_CONNECTED;
+            } else {
+                continue;
+            }
+            ip = &si.psi.soi_proto.pri_tcp.tcpsi_ini;
+        } else if (filter->udp_count > 0u && si.psi.soi_kind == SOCKINFO_IN &&
+                   si.psi.soi_type == SOCK_DGRAM && si.psi.soi_protocol == IPPROTO_UDP) {
+            kind = GARROTE_PORT_DATAGRAM;
+            ip = &si.psi.soi_proto.pri_in;
+        } else {
             continue;
         }
-        uint8_t vflag = si.psi.soi_proto.pri_tcp.tcpsi_ini.insi_vflag;
         unsigned int ip_flags = (unsigned int)INI_IPV4 | (unsigned int)INI_IPV6;
-        if (((unsigned int)vflag & ip_flags) == 0u) {
+        if (((unsigned int)ip->insi_vflag & ip_flags) == 0u) {
             continue;
         }
-        if (si.psi.soi_proto.pri_tcp.tcpsi_state != TSI_S_LISTEN) {
-            continue;
-        }
-        uint16_t port = ntohs((uint16_t)si.psi.soi_proto.pri_tcp.tcpsi_ini.insi_lport);
-        if (port == 0) {
+        uint16_t port = ntohs((uint16_t)ip->insi_lport);
+        if (port == 0u ||
+            (kind == GARROTE_PORT_CONNECTED &&
+             !contains_u16(filter->connected_ports, filter->connected_count, port)) ||
+            (kind == GARROTE_PORT_DATAGRAM &&
+             !contains_u16(filter->udp_ports, filter->udp_count, port))) {
             continue;
         }
         GarroteMacPort row;
         row.pid = (int32_t)pid;
         row.owner_uid = uid;
         row.local_port = port;
-        row._pad = 0;
+        row.kind = kind;
         if (!push_port_dedup(snap, row)) {
             return 0;
         }
@@ -419,12 +460,14 @@ static uint32_t map_bsd_state(uint32_t p_stat) {
     return GARROTE_PROC_OTHER;
 }
 
-uint64_t garrote_macos_snapshot(bool scan_ports, bool listeners_only, bool commands_only,
-                                int32_t detail_pid) {
+uint64_t garrote_macos_snapshot(bool scan_ports, bool port_owners_only, bool commands_only,
+                                int32_t detail_pid, const uint16_t *udp_ports, size_t udp_count,
+                                const uint16_t *connected_ports, size_t connected_count) {
     MacSnapshot *snap = (MacSnapshot *)calloc(1, sizeof(MacSnapshot));
     if (!snap) {
         return 0;
     }
+    const PortFilter filter = {udp_ports, udp_count, connected_ports, connected_count};
     struct kinfo_proc *kps = NULL;
     size_t kp_count = 0;
     if (!fetch_all_kinfo_procs(&kps, &kp_count)) {
@@ -464,10 +507,10 @@ uint64_t garrote_macos_snapshot(bool scan_ports, bool listeners_only, bool comma
         bool is_zombie = entry->meta.state == GARROTE_PROC_ZOMBIE;
         size_t ports_before = snap->port_len;
         if (scan_ports && !is_zombie &&
-            !scan_pid_ports(snap, pid, entry->meta.uid, &fd_buf, &fd_cap)) {
+            !scan_pid_ports(snap, pid, entry->meta.uid, &fd_buf, &fd_cap, &filter)) {
             goto fail;
         }
-        if (listeners_only && snap->port_len == ports_before) {
+        if (port_owners_only && snap->port_len == ports_before) {
             continue;
         }
 
@@ -512,11 +555,14 @@ fail:
     return 0;
 }
 
-uint64_t garrote_macos_ports_for_pids(const int32_t *pids, size_t count) {
+uint64_t garrote_macos_ports_for_pids(const int32_t *pids, size_t count, const uint16_t *udp_ports,
+                                      size_t udp_count, const uint16_t *connected_ports,
+                                      size_t connected_count) {
     MacSnapshot *snap = (MacSnapshot *)calloc(1, sizeof(MacSnapshot));
     if (!snap) {
         return 0;
     }
+    const PortFilter filter = {udp_ports, udp_count, connected_ports, connected_count};
     struct proc_fdinfo *fd_buf = NULL;
     size_t fd_cap = 0;
     for (size_t i = 0; i < count; i++) {
@@ -536,7 +582,7 @@ uint64_t garrote_macos_ports_for_pids(const int32_t *pids, size_t count) {
             }
             uid = (uint32_t)kp.kp_eproc.e_ucred.cr_uid;
         }
-        if (!scan_pid_ports(snap, pid, uid, &fd_buf, &fd_cap)) {
+        if (!scan_pid_ports(snap, pid, uid, &fd_buf, &fd_cap, &filter)) {
             free(fd_buf);
             free_snapshot(snap);
             return 0;

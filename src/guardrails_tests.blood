@@ -1389,3 +1389,212 @@ test "snapshot failure exits 3 with partial_error and 0 signals across list, kil
         assert FakePlatformControl.alive_pids() == [990]
     }
 }
+
+test "udp and --include-connected: single-owner, dedup, guardrails, --tree, and global multi-owner confirmation" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(false)
+        let st = FakeState { os: .Linux }
+        st.procs.push(mk_proc(1201, 1, "dns", "dns-app"))
+        st.procs.push(mk_proc(1202, 1201, "dns-worker", "dns-worker"))
+        st.procs.push(mk_proc(1203, 1, "sshd", "sshd"))
+        st.ports = [
+            PortBinding { pid: 1201, owner_uid: 501u32, kind: .Datagram, local_port: 5353u16 },
+            PortBinding { pid: 1201, owner_uid: 502u32, kind: .Datagram, local_port: 5353u16 },
+            PortBinding { pid: 1203, owner_uid: 0u32, kind: .Datagram, local_port: 5353u16 },
+        ]
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "udp:5353", "--json"]) == 0u8
+        let rep = decode_kill_stdout()?
+        assert rep.status == .Ok
+        assert rep.results.len() == 2u64
+        assert rep.results[0u64].ports == ["udp:5353"]
+        assert rep.skipped.len() == 1u64 && rep.skipped[0u64].pid == 1203
+    }
+
+    let multi_cases: Vec<(Vec<str>, Vec<i32>)> = [
+        (["udp:5353"], [1210, 1211]),
+        (["udp:5353", "udp:5354"], [1210, 1211]),
+        (["udp:5354", "pid:1212"], [1211, 1212]),
+        (["--include-connected", ":3000"], [1210, 1211]),
+    ]
+    for (base_args, expected_pids) in multi_cases {
+        provide { Platform.Fake, std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(false)
+            let st = FakeState {}
+            st.procs.push(mk_proc(1210, 1, "a", "a"))
+            st.procs.push(mk_proc(1211, 1, "b", "b"))
+            st.procs.push(mk_proc(1212, 1, "c", "c"))
+            let udp = PortBinding { pid: 1210, owner_uid: 501u32, kind: .Datagram, local_port: 5353u16 }
+            let tcp = PortBinding { pid: 1210, owner_uid: 501u32, kind: .Connected, local_port: 3000u16 }
+            st.ports = [
+                udp,
+                udp,
+                PortBinding { pid: 1211, ..udp },
+                PortBinding { pid: 1211, local_port: 5354u16, ..udp },
+                tcp,
+                tcp,
+                PortBinding { pid: 1211, kind: .Listen, ..tcp },
+            ]
+            FakePlatformControl.set_state(move st)
+
+            let json_args = base_args.clone()
+            json_args.push("--json")
+            assert run_cli(json_args) == 4u8
+            assert FakePlatformControl.sent_signals().is_empty()
+            let pending = decode_kill_stdout()?
+            assert pending.status == .NeedsConfirmation
+            assert [r.pid for r in pending.results] == expected_pids
+
+            std.sys.Stdio.Capture.clear_stdout()
+            let dry_args = base_args.clone()
+            dry_args.push("--dry-run")
+            dry_args.push("--json")
+            assert run_cli(dry_args) == 0u8
+            assert FakePlatformControl.sent_signals().is_empty()
+            assert decode_kill_stdout()?.status == .DryRun
+
+            std.sys.Stdio.Capture.clear_stdout()
+            let yes_args = base_args.clone()
+            yes_args.push("--yes")
+            yes_args.push("--json")
+            assert run_cli(yes_args) == 0u8
+            assert [s.pid for s in FakePlatformControl.sent_signals()] == expected_pids
+        }
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState {}
+        st.procs.push(mk_proc(1220, 1, "sup", "sup"))
+        st.ports.push(PortBinding { pid: 1220, owner_uid: 501u32, kind: .Connected, local_port: 3000u16 })
+        ignore_int_term(mut st, 1220)
+        st.events.push(ScheduledEvent {
+            at_ms: 600u64,
+            event: .Spawn(mk_proc(1221, 1220, "kid", "kid")),
+        })
+        st.ports.push(PortBinding { pid: 1221, owner_uid: 501u32, kind: .Connected, local_port: 3000u16 })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "--include-connected", "--timeout", "1000ms", ":3000", "--json"]) == 0u8
+        let rep = decode_kill_stdout()?
+        assert rep.results.any({ r => r.pid == 1221 && r.ports == ["tcp:3000"] })
+    }
+}
+
+test "udp and --include-connected: confirmation recheck guards protocol swaps, LISTEN drops, replacement owners, and PID reuse" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { tty_lines: [.Line("a")], tty_on_read_advance_ms: 500u64 }
+        st.procs.push(mk_proc(1301, 1, "swap", "swap"))
+        st.procs.push(mk_proc(1302, 1, "kept", "kept"))
+        st.procs.push(mk_proc(1303, 1, "newcomer", "newcomer"))
+        st.ports = [
+            PortBinding { pid: 1301, owner_uid: 501u32, kind: .Datagram, local_port: 5353u16 },
+            PortBinding { pid: 1302, owner_uid: 501u32, kind: .Datagram, local_port: 5353u16 },
+        ]
+        st.events.push(ScheduledEvent {
+            at_ms: 200u64,
+            event: .SetPorts([
+                PortBinding { pid: 1301, owner_uid: 501u32, kind: .Listen, local_port: 5353u16 },
+                PortBinding { pid: 1302, owner_uid: 501u32, kind: .Datagram, local_port: 5353u16 },
+                PortBinding { pid: 1303, owner_uid: 501u32, kind: .Datagram, local_port: 5353u16 },
+            ]),
+        })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["udp:5353"]) == 3u8
+        assert [s.pid for s in FakePlatformControl.sent_signals()] == [1302]
+        assert FakePlatformControl.alive_pids() == [1301, 1303]
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("pid 1301") && err.contains("udp:5353") && !err.contains("listener")
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { tty_lines: [.Line("a")], tty_on_read_advance_ms: 500u64 }
+        st.procs.push(mk_proc(1310, 1, "api", "api"))
+        st.ports = [PortBinding { pid: 1310, owner_uid: 501u32, kind: .Listen, local_port: 3000u16 }]
+        st.events.push(ScheduledEvent {
+            at_ms: 200u64,
+            event: .SetPorts([PortBinding { pid: 1310, owner_uid: 501u32, kind: .Connected, local_port: 3000u16 }]),
+        })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["-i", ":3000"]) == 3u8
+        assert FakePlatformControl.sent_signals().is_empty()
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("cannot verify a listener on tcp:3000")
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { tty_lines: [.Line("a")], tty_on_read_advance_ms: 500u64 }
+        st.procs.push(mk_proc(1320, 1, "stay-conn", "stay-conn"))
+        st.procs.push(mk_proc(1321, 1, "fin-wait", "fin-wait"))
+        st.procs.push(mk_proc(1322, 1, "old-pid", "old-pid"))
+        st.ports = [
+            PortBinding { pid: 1320, owner_uid: 501u32, kind: .Connected, local_port: 3000u16 },
+            PortBinding { pid: 1321, owner_uid: 501u32, kind: .Connected, local_port: 3000u16 },
+            PortBinding { pid: 1322, owner_uid: 501u32, kind: .Connected, local_port: 3000u16 },
+        ]
+        let reused = mk_proc(1322, 1, "reused-pid", "reused-pid")
+        reused.start_token = 999999u64
+        st.events.push(ScheduledEvent { at_ms: 150u64, event: .Exit(1322) })
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .Spawn(reused) })
+        st.events.push(ScheduledEvent {
+            at_ms: 250u64,
+            event: .SetPorts([
+                PortBinding { pid: 1320, owner_uid: 501u32, kind: .Connected, local_port: 3000u16 },
+                PortBinding { pid: 1322, owner_uid: 501u32, kind: .Connected, local_port: 3000u16 },
+            ]),
+        })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--include-connected", ":3000"]) == 3u8
+        assert [s.pid for s in FakePlatformControl.sent_signals()] == [1320]
+        assert FakePlatformControl.alive_pids() == [1321, 1322]
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("pid 1321") && err.contains("tcp:3000") && !err.contains("listener")
+    }
+
+    for udp_first in [true, false] {
+        provide { Platform.Fake, std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            let st = FakeState { tty_lines: [.Line("1")], tty_on_read_advance_ms: 500u64 }
+            st.procs.push(mk_proc(1330, 1, "indep", "indep"))
+            st.procs.push(mk_proc(1331, 1, "other", "other"))
+            st.ports = [
+                PortBinding { pid: 1330, owner_uid: 501u32, kind: .Datagram, local_port: 5353u16 },
+                PortBinding { pid: 1331, owner_uid: 501u32, kind: .Datagram, local_port: 5353u16 },
+            ]
+            st.events.push(ScheduledEvent { at_ms: 200u64, event: .SetPorts([]) })
+            FakePlatformControl.set_state(move st)
+
+            let args: Vec<str> = if udp_first { ["udp:5353", "pid:1330"] } else { ["pid:1330", "udp:5353"] }
+            assert run_cli(args) == 0u8
+            assert [s.pid for s in FakePlatformControl.sent_signals()] == [1330]
+            assert FakePlatformControl.alive_pids() == [1331]
+        }
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let st = FakeState { tty_lines: [.Line("a")], tty_on_read_advance_ms: 500u64 }
+        st.procs.push(mk_proc(1340, 1, "sup", "sup"))
+        st.procs.push(mk_proc(1341, 1340, "child", "child"))
+        st.procs.push(mk_proc(1342, 1, "peer", "peer"))
+        st.ports = [
+            PortBinding { pid: 1340, owner_uid: 501u32, kind: .Connected, local_port: 3000u16 },
+            PortBinding { pid: 1342, owner_uid: 501u32, kind: .Connected, local_port: 3000u16 },
+        ]
+        st.events.push(ScheduledEvent {
+            at_ms: 200u64,
+            event: .SetPorts([PortBinding { pid: 1342, owner_uid: 501u32, kind: .Connected, local_port: 3000u16 }]),
+        })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "--include-connected", "-9", ":3000"]) == 3u8
+        assert [s.pid for s in FakePlatformControl.sent_signals()] == [1342]
+        assert FakePlatformControl.alive_pids() == [1340, 1341]
+    }
+}

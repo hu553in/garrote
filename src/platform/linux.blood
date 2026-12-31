@@ -21,6 +21,7 @@ priv struct ProcStatusParsed {
 
 @derive(Copy, std.Eq, std.Show)
 priv struct NetSocketEntry {
+    kind: SocketKind
     local_port: u16
     owner_uid: u32
     inode: u64
@@ -172,7 +173,11 @@ priv fn is_linux_kernel_thread(raw_zombie: bool, has_vm_size: bool, kthread: Opt
     }
 }
 
-priv fn parse_proc_net_tcp(raw: [u8]) -> Vec<NetSocketEntry> {
+priv fn parse_proc_net_table(
+    raw: [u8],
+    is_udp: bool,
+    extra_ports: ExtraPorts,
+) -> Vec<NetSocketEntry> {
     let text = std.text.from_utf8_lossy(raw)
     let out: Vec<NetSocketEntry> = []
     for line in std.text.lines_views(text) {
@@ -185,7 +190,17 @@ priv fn parse_proc_net_tcp(raw: [u8]) -> Vec<NetSocketEntry> {
             continue
         }
         let st = fields[3u64]
-        if st != "0A" && st != "0a" {
+        let kind: SocketKind = if is_udp {
+            if st == "07" || st == "01" {
+                .Datagram
+            } else {
+                continue
+            }
+        } else if st == "0A" || st == "0a" {
+            .Listen
+        } else if !extra_ports.connected.is_empty() && (st == "01" || st == "08") {
+            .Connected
+        } else {
             continue
         }
         let local_addr = fields[1u64]
@@ -194,13 +209,18 @@ priv fn parse_proc_net_tcp(raw: [u8]) -> Vec<NetSocketEntry> {
         if port_u64 == 0u64 || port_u64 > 65535u64 {
             continue
         }
+        let local_port = port_u64.to_u16()
+        if !extra_ports.accepts(kind, local_port) {
+            continue
+        }
         let .Some(uid_u32) = parse_u32_opt(fields[7u64]) else { continue }
         let .Some(inode) = parse_u64_opt(fields[9u64]) else { continue }
         if inode == 0u64 {
             continue
         }
         out.push(NetSocketEntry {
-            local_port: port_u64.to_u16(),
+            kind: kind,
+            local_port: local_port,
             owner_uid: uid_u32,
             inode: inode,
         })
@@ -241,26 +261,61 @@ priv fn read_proc_file(path: str, mut scratch: std.bytes.Bytes) -> ProcReadResul
     }
 }
 
-priv fn load_linux_net_sockets(strict: bool, mut scratch: std.bytes.Bytes) -> Option<Vec<NetSocketEntry>> needs { std.sys.Fs } {
-    let all: Vec<NetSocketEntry> = []
+priv fn load_linux_protocol_tables(
+    paths: [str],
+    is_udp: bool,
+    extra_ports: ExtraPorts,
+    strict: bool,
+    mut scratch: std.bytes.Bytes,
+    mut out: Vec<NetSocketEntry>,
+) -> bool needs { std.sys.Fs } {
     let read_any = false
-    for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
+    for path in paths {
         match read_proc_file(path, mut scratch) {
             .Ok => {
                 read_any = true
-                let parsed = parse_proc_net_tcp(scratch.view_of())
-                all.append_move(move parsed)
+                let parsed = parse_proc_net_table(scratch.view_of(), is_udp, extra_ports)
+                out.append_move(move parsed)
             },
             .Denied | .Failed => {
                 if strict {
-                    return .None
+                    return false
                 }
             },
             .Missing => (),
         }
     }
-    if !read_any {
+    read_any
+}
+
+priv fn load_linux_net_sockets(
+    strict: bool,
+    extra_ports: ExtraPorts,
+    mut scratch: std.bytes.Bytes,
+) -> Option<Vec<NetSocketEntry>> needs { std.sys.Fs } {
+    let all: Vec<NetSocketEntry> = []
+    if !load_linux_protocol_tables(
+        ["/proc/net/tcp", "/proc/net/tcp6"],
+        false,
+        extra_ports,
+        strict,
+        mut scratch,
+        mut all,
+    ) {
         return .None
+    }
+    if !extra_ports.udp.is_empty() {
+        let udp_ok = load_linux_protocol_tables(
+            ["/proc/net/udp", "/proc/net/udp6"],
+            true,
+            extra_ports,
+            strict,
+            mut scratch,
+            mut all,
+        )
+        if !udp_ok && strict {
+            return .None
+        }
     }
     .Some(all)
 }
@@ -344,6 +399,7 @@ priv fn scan_linux_fd_links(
                 out.push(PortBinding {
                     pid: pid,
                     owner_uid: s.owner_uid,
+                    kind: s.kind,
                     local_port: s.local_port,
                 })
             }
@@ -354,10 +410,11 @@ priv fn scan_linux_fd_links(
 priv fn scan_linux_ports(
     pids: [i32],
     include_hidden: bool,
+    extra_ports: ExtraPorts,
     mut scratch: std.bytes.Bytes,
     mut inaccessible: u32,
 ) -> Option<Vec<PortBinding>> needs { std.sys.Fs } {
-    let .Some(net_entries) = load_linux_net_sockets(include_hidden, mut scratch) else {
+    let .Some(net_entries) = load_linux_net_sockets(include_hidden, extra_ports, mut scratch) else {
         return .None
     }
     if net_entries.is_empty() && !include_hidden {
@@ -377,6 +434,7 @@ priv fn scan_linux_ports(
                 raw_ports.push(PortBinding {
                     pid: 0,
                     owner_uid: s.owner_uid,
+                    kind: s.kind,
                     local_port: s.local_port,
                 })
             }
@@ -400,7 +458,7 @@ priv fn read_required_proc_file(
     }
 }
 
-pub fn linux_snapshot(scan_all_ports: bool) -> Snapshot needs { std.sys.Fs } {
+pub fn linux_snapshot(scan_all_ports: bool, extra_ports: ExtraPorts) -> Snapshot needs { std.sys.Fs } {
     let .Some(self_link) = (try std.sys.Fs.read_link("/proc/self")).ok() else {
         return Snapshot.failed()
     }
@@ -458,7 +516,7 @@ pub fn linux_snapshot(scan_all_ports: bool) -> Snapshot needs { std.sys.Fs } {
 
     let ports: Option<Vec<PortBinding>> = if scan_all_ports {
         let pids = [p.pid for p in procs]
-        let .Some(scanned) = scan_linux_ports(pids.view_of(), true, mut scratch, mut inaccessible) else {
+        let .Some(scanned) = scan_linux_ports(pids.view_of(), true, extra_ports, mut scratch, mut inaccessible) else {
             return Snapshot.failed()
         }
         .Some(scanned)
@@ -473,13 +531,13 @@ pub fn linux_snapshot(scan_all_ports: bool) -> Snapshot needs { std.sys.Fs } {
     }
 }
 
-pub fn linux_ports_for_pids(pids: [i32]) -> Vec<PortBinding> needs { std.sys.Fs } {
+pub fn linux_ports_for_pids(pids: [i32], extra_ports: ExtraPorts) -> Vec<PortBinding> needs { std.sys.Fs } {
     if pids.is_empty() {
         return []
     }
     let scratch = std.bytes.Bytes.with_capacity(4096u64)
     let inaccessible: u32 = 0u32
-    scan_linux_ports(pids, false, mut scratch, mut inaccessible) ?? []
+    scan_linux_ports(pids, false, extra_ports, mut scratch, mut inaccessible) ?? []
 }
 
 pub fn linux_get_start_token(pid: i32) -> StartTokenLookup needs { std.sys.Fs, std.sys.Process } {
