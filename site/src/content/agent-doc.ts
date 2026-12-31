@@ -69,7 +69,7 @@ ${HOMEBREW_INSTALL_COMMAND}
 ${SHELL_INSTALL_COMMAND}
 \`\`\`
 
-The installer checks the archive checksum and runs \`garrote --version\` before replacing \`~/.local/bin/garrote\`. Set \`GARROTE_INSTALL_DIR\` to choose another directory or \`GARROTE_VERSION=vX.Y.Z\` to pin a release.
+The installer checks the archive checksum and runs \`garrote --version\` before replacing \`~/.local/bin/garrote\`. It saves the archive's license files in \`garrote.LICENSE\` next to the executable. Set \`GARROTE_INSTALL_DIR\` to choose another directory or \`GARROTE_VERSION=vX.Y.Z\` to pin a release.
 
 ### Build from source
 

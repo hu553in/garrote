@@ -142,7 +142,11 @@ jobs:
             codesign -v ./garrote
           fi
           ARCHIVE="garrote-${VERSION}-${MATRIX_OS}-${MATRIX_ARCH}.tar.gz"
-          COPYFILE_DISABLE=1 tar --no-xattrs -czf "$ARCHIVE" garrote LICENSE
+          COPYFILE_DISABLE=1 tar --no-xattrs -czf "$ARCHIVE" garrote LICENSE NOTICE
+          for file in LICENSE NOTICE; do
+            test -s "$file"
+            tar -xOf "$ARCHIVE" "$file" | cmp "$file" -
+          done
           ls -lh "$ARCHIVE"
       - if: github.ref_type == 'tag'
         uses: actions/upload-artifact@v7
@@ -314,6 +318,8 @@ jobs:
 
             test do
               assert_match version.to_s, shell_output("#{bin}/garrote --version")
+              assert_path_exists prefix/"LICENSE"
+              assert_path_exists prefix/"NOTICE"
               assert_path_exists bash_completion/"garrote"
               assert_path_exists zsh_completion/"_garrote"
               assert_path_exists fish_completion/"garrote.fish"

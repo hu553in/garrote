@@ -12,6 +12,7 @@ dist/
 coverage/
 *.tsbuildinfo
 site/node_modules/
+site/public/tailwind-license.txt
 site/.cloudflare/
 site/.wrangler/
 site/.tanstack/

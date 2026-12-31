@@ -1,0 +1,5 @@
+/assets/*.css
+  Link: </tailwind-license.txt>; rel="license"
+
+/fonts/*.woff2
+  Link: </fonts/OFL.txt>; rel="license"

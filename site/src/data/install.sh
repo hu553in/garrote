@@ -80,7 +80,7 @@ STAGE=""
 cleanup() {
   rm -rf "$TMPDIR_INST"
   if [ -n "$STAGE" ]; then
-    rm -f "$STAGE"
+    rm -rf "$STAGE"
   fi
 }
 trap 'cleanup' EXIT
@@ -109,16 +109,44 @@ fi
 
 tar -xzf "$TMPDIR_INST/$ARCHIVE" -C "$TMPDIR_INST" || fail "failed to extract $ARCHIVE"
 [ -f "$TMPDIR_INST/garrote" ] || fail "archive did not contain 'garrote' binary"
+[ -s "$TMPDIR_INST/LICENSE" ] || fail "archive did not contain a license"
 
 mkdir -p "$INSTALL_DIR"
 [ -d "$DEST" ] && fail "destination '$DEST' is a directory."
-STAGE="$(mktemp "$INSTALL_DIR/.garrote.XXXXXX")"
-cp "$TMPDIR_INST/garrote" "$STAGE"
-chmod 755 "$STAGE"
-BUILT_VERSION="$("$STAGE" --version)" || fail "the downloaded binary cannot run on this system. Check the system requirements for $VERSION."
+[ -d "$DEST.LICENSE" ] && fail "destination '$DEST.LICENSE' is a directory."
+STAGE="$(mktemp -d "$INSTALL_DIR/.garrote.XXXXXX")"
+cp "$TMPDIR_INST/garrote" "$STAGE/garrote"
+chmod 755 "$STAGE/garrote"
+BUILT_VERSION="$("$STAGE/garrote" --version)" || fail "the downloaded binary cannot run on this system. Check the system requirements for $VERSION."
 [ "$BUILT_VERSION" = "garrote ${VERSION#v}" ] || fail "expected garrote ${VERSION#v}, got '$BUILT_VERSION'."
-mv -f "$STAGE" "$DEST"
-STAGE=""
+{
+  cat "$TMPDIR_INST/LICENSE"
+  if [ -f "$TMPDIR_INST/NOTICE" ]; then
+    printf '\n'
+    cat "$TMPDIR_INST/NOTICE"
+  fi
+} >"$STAGE/garrote.LICENSE"
+chmod 644 "$STAGE/garrote.LICENSE"
+
+PREVIOUS_LICENSE=""
+if [ -L "$DEST.LICENSE" ] || [ -f "$DEST.LICENSE" ]; then
+  PREVIOUS_LICENSE="$STAGE/previous.LICENSE"
+  (
+    umask 000
+    cp -P "$DEST.LICENSE" "$PREVIOUS_LICENSE"
+  )
+elif [ -e "$DEST.LICENSE" ]; then
+  fail "destination '$DEST.LICENSE' is not a regular file or symlink."
+fi
+mv -f "$STAGE/garrote.LICENSE" "$DEST.LICENSE"
+if ! mv -f "$STAGE/garrote" "$DEST"; then
+  if [ -n "$PREVIOUS_LICENSE" ]; then
+    mv -f "$PREVIOUS_LICENSE" "$DEST.LICENSE"
+  else
+    rm -f "$DEST.LICENSE"
+  fi
+  exit 1
+fi
 
 printf "Installed garrote %s to %s\n" "$VERSION" "$DEST"
 case ":${PATH:-}:" in

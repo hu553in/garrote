@@ -175,8 +175,16 @@ On Linux, Garrote reads `/proc` in Blood. On macOS, [a C shim](c/macos_proc.c) p
 
 ## Development
 
-Use [Blood](https://blood-lang.org) matching `toolchain` in [package.blood](package.blood). Use Bun
-and Node.js matching `packageManager` and `engines.node` in [site/package.json](site/package.json).
+See [Contributing](CONTRIBUTING.md) for pull requests. Report vulnerabilities
+[privately](SECURITY.md).
+
+Run `blood toolchain install <version>` with the [Blood](https://blood-lang.org) version pinned in
+[package.blood](package.blood). `make check` compares [NOTICE](NOTICE) with the license files in
+that installation.
+
+Use Bun and Node.js matching `packageManager` and `engines.node` in
+[site/package.json](site/package.json).
+
 On Linux, install Make, Clang 16 or newer, LLD, `ps` (procps or procps-ng), and the tools listed in
 the Homebrew command. ASan and UBSan tests require the matching compiler-rt package
 (`libclang-rt-dev` on Ubuntu). On macOS, install the Command Line Tools and run:
@@ -240,4 +248,7 @@ inside `site/`.
 
 ## License
 
-[MIT](LICENSE)
+Garrote uses the [MIT license](LICENSE). See [NOTICE](NOTICE) for third-party licenses.
+
+Homebrew keeps the archive's license files in `$(brew --prefix garrote)`. The shell installer
+combines them in `garrote.LICENSE` next to the executable.

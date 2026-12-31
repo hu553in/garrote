@@ -62,6 +62,16 @@ lint-fix: require-site-deps
 check-blood:
 	"$(BLOOD)" check
 	"$(BLOOD)" lint --dead src
+	@version="$$(awk -F'"' '/^[[:space:]]*toolchain:/ { print $$2; exit }' package.blood)"; \
+	newline=$$'\n'; \
+	notice="$$newline$$(cat NOTICE)$$newline"; \
+	for file in "$$HOME/.blood/toolchains/v$$version"/{LICENSE,UNICODE-LICENSE.txt}; do \
+		text="$$(cat "$$file")"; \
+		if [[ ! $$text =~ [^[:space:]] || $$notice != *"$$newline$$text$$newline"* ]]; then \
+			echo "error: update NOTICE from $$file" >&2; \
+			exit 1; \
+		fi; \
+	done
 
 .PHONY: check-c
 check-c:
