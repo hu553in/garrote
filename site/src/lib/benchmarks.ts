@@ -1,9 +1,6 @@
 type BenchmarkCategoryId = 'port-discovery' | 'cold-start' | 'binary-size';
 export type BenchmarkUnit = 'ms' | 'bytes';
 
-const DEFAULT_BENCH_WARMUP = 5;
-const DEFAULT_BENCH_RUNS = 50;
-
 export interface ComparisonRow {
   rival: string;
   garroteValue: number;
@@ -21,7 +18,7 @@ type BenchmarkPayload =
       medianMs?: number | undefined;
       minMs?: number | undefined;
       maxMs?: number | undefined;
-      runs: number;
+      runs?: number | undefined;
     }
   | { kind: 'size'; label: string; bytes: number }
   | { kind: 'pending' };
@@ -62,6 +59,7 @@ interface ExtractedSeries {
   garroteValue: number;
   label: string;
   rows: ComparisonRow[];
+  sharedRuns: number | undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -104,13 +102,18 @@ function toRecords(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.filter(item => isRecord(item)) : [];
 }
 
-function extractSeries(entries: unknown, metricKey: 'mean_ms' | 'bytes'): ExtractedSeries | null {
+function extractSeries(
+  entries: unknown,
+  metricKey: 'mean_ms' | 'bytes',
+  environmentRuns?: number
+): ExtractedSeries | null {
   const items = toRecords(entries);
   const garrote = items.find(e => toStr(e['name']).toLowerCase().includes('garrote'));
   if (!garrote) return null;
   const garroteValue = toPosNum(garrote[metricKey]);
   if (garroteValue === null) return null;
 
+  let sharedRuns = toPosInt(garrote['runs']) ?? environmentRuns;
   const rows: ComparisonRow[] = [];
   for (const rival of items) {
     if (rival === garrote) continue;
@@ -118,6 +121,8 @@ function extractSeries(entries: unknown, metricKey: 'mean_ms' | 'bytes'): Extrac
     if (rivalValue === null) continue;
     const speedup = rivalValue / garroteValue;
     if (!Number.isFinite(speedup) || speedup <= 0) continue;
+    const rivalRuns = toPosInt(rival['runs']);
+    if (rivalRuns !== null && rivalRuns !== sharedRuns) sharedRuns = undefined;
     rows.push({
       rival: toStr(rival['name'], 'baseline'),
       garroteValue,
@@ -131,11 +136,11 @@ function extractSeries(entries: unknown, metricKey: 'mean_ms' | 'bytes'): Extrac
     garroteValue,
     label: toStr(garrote['name']),
     rows,
+    sharedRuns,
   };
 }
 
-function buildTimedPayload(entries: unknown, fallbackRuns: number): BenchmarkPayload {
-  const series = extractSeries(entries, 'mean_ms');
+function buildTimedPayload(series: ExtractedSeries | null): BenchmarkPayload {
   if (!series) return { kind: 'pending' };
   if (series.rows.length > 0) {
     return { kind: 'comparison', unit: 'ms', rows: series.rows };
@@ -149,7 +154,7 @@ function buildTimedPayload(entries: unknown, fallbackRuns: number): BenchmarkPay
     medianMs: toPosNum(garrote['median_ms']) ?? undefined,
     minMs: toPosNum(garrote['min_ms']) ?? undefined,
     maxMs: toPosNum(garrote['max_ms']) ?? undefined,
-    runs: toPosInt(garrote['runs']) ?? fallbackRuns,
+    runs: series.sharedRuns,
   };
 }
 
@@ -166,16 +171,6 @@ function buildSizePayload(entries: unknown): BenchmarkPayload {
   };
 }
 
-function firstMeasuredRuns(benchmarks: Record<string, unknown>): number | null {
-  for (const key of ['port_discovery', 'cold_start']) {
-    const series = extractSeries(benchmarks[key], 'mean_ms');
-    if (!series) continue;
-    const runs = toPosInt(series.garrote['runs']);
-    if (runs !== null) return runs;
-  }
-  return null;
-}
-
 export function normalizeBenchmarks(
   input: unknown,
   defaults: BenchmarkVersionDefaults
@@ -186,21 +181,24 @@ export function normalizeBenchmarks(
 
   const builtByBench =
     typeof env['built_by_bench'] === 'boolean' ? env['built_by_bench'] : undefined;
-  const machineRuns = toPosInt(env['runs']) ?? firstMeasuredRuns(b);
-  const fallbackRuns = machineRuns ?? DEFAULT_BENCH_RUNS;
+  const environmentRuns = toPosInt(env['runs']) ?? undefined;
+  const portDiscovery = extractSeries(b['port_discovery'], 'mean_ms', environmentRuns);
+  const coldStart = extractSeries(b['cold_start'], 'mean_ms', environmentRuns);
+  const timedSeries = [portDiscovery, coldStart].filter(series => series !== null);
+  const candidateRuns = environmentRuns ?? timedSeries[0]?.sharedRuns;
 
   const categories: BenchmarkCategory[] = [
     {
       id: 'port-discovery',
       label: 'port discovery',
       headline: 'Mean time to find the PID listening on a TCP port with garrote list and lsof.',
-      payload: buildTimedPayload(b['port_discovery'], fallbackRuns),
+      payload: buildTimedPayload(portDiscovery),
     },
     {
       id: 'cold-start',
       label: 'cold start',
       headline: 'Time to run garrote --version.',
-      payload: buildTimedPayload(b['cold_start'], fallbackRuns),
+      payload: buildTimedPayload(coldStart),
     },
     {
       id: 'binary-size',
@@ -224,7 +222,9 @@ export function normalizeBenchmarks(
         hyperfine: toKnownStr(env['hyperfine_version']),
         builtByBench,
         warmup: toNonNegInt(env['warmup']) ?? undefined,
-        runs: machineRuns ?? undefined,
+        runs: timedSeries.every(series => series.sharedRuns === candidateRuns)
+          ? candidateRuns
+          : undefined,
       }
     : null;
 
@@ -240,9 +240,10 @@ export function normalizeBenchmarks(
 
 export function formatHyperfineSummary(machine: BenchmarkMachine | null): string {
   const tool = machine?.hyperfine ?? 'hyperfine';
-  const warmup = machine?.warmup ?? DEFAULT_BENCH_WARMUP;
-  const runs = machine?.runs ?? DEFAULT_BENCH_RUNS;
-  return `${tool} (--warmup ${warmup} --runs ${runs})`;
+  const flags: string[] = [];
+  if (machine?.warmup !== undefined) flags.push(`--warmup ${machine.warmup}`);
+  if (machine?.runs !== undefined) flags.push(`--runs ${machine.runs}`);
+  return flags.length > 0 ? `${tool} (${flags.join(' ')})` : tool;
 }
 
 export function formatBuildLabel(machine: BenchmarkMachine | null): string {

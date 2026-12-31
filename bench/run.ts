@@ -328,7 +328,7 @@ async function runBenchmarks(binaryArg?: string): Promise<number> {
   }
 
   const warmup = readCount('GARROTE_BENCH_WARMUP', 5, 0);
-  const runs = readCount('GARROTE_BENCH_RUNS', 50, 1);
+  const runs = readCount('GARROTE_BENCH_RUNS', 1000, 1);
 
   const rawBlood =
     process.env['BLOOD'] ?? Bun.which('blood') ?? path.join(os.homedir(), '.blood', 'bin', 'blood');

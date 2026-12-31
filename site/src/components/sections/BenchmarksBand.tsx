@@ -221,7 +221,9 @@ function renderPayload(cat: BenchmarkCategory) {
               { label: 'median', value: formatMetric(payload.medianMs, 'ms') },
               { label: 'min', value: formatMetric(payload.minMs, 'ms') },
               { label: 'max', value: formatMetric(payload.maxMs, 'ms') },
-              { label: 'runs', value: String(payload.runs) },
+              ...(payload.runs === undefined
+                ? []
+                : [{ label: 'runs', value: String(payload.runs) }]),
             ]
           : [];
       return (

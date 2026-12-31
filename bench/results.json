@@ -1,67 +1,67 @@
 {
-  "generated_at": "2026-12-30T09:20:10Z",
+  "generated_at": "2026-12-31T16:26:25Z",
   "environment": {
     "os": "macOS 27.3.1",
     "arch": "arm64",
     "cpu": "Apple M4 Pro",
-    "blood_version": "blood 0.0.27 (#fcb6d629, store vintage #b6a0044a)",
+    "blood_version": "blood 0.0.28 (#43475fb3, store vintage #b6a0044a)",
     "garrote_version": "garrote 0.1.0",
     "hyperfine_version": "hyperfine 2.0.0",
     "built_by_bench": true,
     "warmup": 5,
-    "runs": 50
+    "runs": 1000
   },
   "benchmarks": {
     "port_discovery": [
       {
         "name": "garrote list :<port>",
-        "command": "./garrote list :57257",
-        "mean_ms": 12.144,
-        "runs": 50,
-        "median_ms": 11.548,
-        "min_ms": 8.047,
-        "max_ms": 17.314,
-        "stddev_ms": 2.197
+        "command": "./garrote list :62643",
+        "mean_ms": 9.87,
+        "runs": 1000,
+        "median_ms": 9.754,
+        "min_ms": 6.612,
+        "max_ms": 21.496,
+        "stddev_ms": 1.604
       },
       {
         "name": "lsof -nP -i TCP:<port> -sTCP:LISTEN",
-        "command": "lsof -nP -i TCP:57257 -sTCP:LISTEN",
-        "mean_ms": 50.614,
-        "runs": 50,
-        "median_ms": 50.06,
-        "min_ms": 49.267,
-        "max_ms": 62.788,
-        "stddev_ms": 2.558
+        "command": "lsof -nP -i TCP:62643 -sTCP:LISTEN",
+        "mean_ms": 52.427,
+        "runs": 1000,
+        "median_ms": 51.6,
+        "min_ms": 47.935,
+        "max_ms": 81.453,
+        "stddev_ms": 3.045
       },
       {
         "name": "lsof -i TCP:<port> -sTCP:LISTEN",
-        "command": "lsof -i TCP:57257 -sTCP:LISTEN",
-        "mean_ms": 55.598,
-        "runs": 50,
-        "median_ms": 55.49,
-        "min_ms": 54.3,
-        "max_ms": 58.376,
-        "stddev_ms": 0.768
+        "command": "lsof -i TCP:62643 -sTCP:LISTEN",
+        "mean_ms": 59.213,
+        "runs": 1000,
+        "median_ms": 58.977,
+        "min_ms": 53.017,
+        "max_ms": 88.654,
+        "stddev_ms": 3.705
       }
     ],
     "cold_start": [
       {
         "name": "garrote --version",
         "command": "./garrote --version",
-        "mean_ms": 8.848,
-        "runs": 50,
-        "median_ms": 9.017,
-        "min_ms": 4.955,
-        "max_ms": 14.493,
-        "stddev_ms": 2.222
+        "mean_ms": 9.47,
+        "runs": 1000,
+        "median_ms": 9.42,
+        "min_ms": 3.537,
+        "max_ms": 18.059,
+        "stddev_ms": 2.096
       }
     ],
     "binary_size": [
       {
         "name": "garrote",
-        "bytes": 1068084,
-        "mb": 1.019,
-        "sha256": "7b3a3a325d0683c76c140fb6536b12c0c1f382aee93516812cc70dd8fff3b394"
+        "bytes": 1101284,
+        "mb": 1.05,
+        "sha256": "8f1b6831b16de78f5e330fc58be4715b7451c3886e145531e89b96e7e4987bfd"
       }
     ]
   }

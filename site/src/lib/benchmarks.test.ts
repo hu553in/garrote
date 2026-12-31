@@ -136,8 +136,9 @@ describe('normalizeBenchmarks', () => {
       medianMs: undefined,
       minMs: undefined,
       maxMs: undefined,
-      runs: 50,
+      runs: undefined,
     });
+    expect(formatHyperfineSummary(data.machine)).toBe('hyperfine');
 
     const sizeCat = data.categories.find(cat => cat.id === 'binary-size');
     expect(sizeCat?.payload).toEqual({
@@ -181,7 +182,7 @@ describe('normalizeBenchmarks', () => {
             { name: 'garrote --version', mean_ms: 20, runs: 7 },
             { name: 'lsof -nP', mean_ms: 60 },
             { name: 'faster-rival', mean_ms: 10 },
-            { name: 'broken-zero', mean_ms: 0 },
+            { name: 'broken-zero', mean_ms: 0, runs: 99 },
             { name: 'broken-negative', mean_ms: -5 },
             'not-a-record',
           ],
@@ -196,7 +197,7 @@ describe('normalizeBenchmarks', () => {
 
     expect(renderBenchmarksMarkdown(data, BENCH_URL)).toStartWith('### Cold start');
     expect(data.machine?.runs).toBe(7);
-    expect(formatHyperfineSummary(data.machine)).toBe('hyperfine (--warmup 5 --runs 7)');
+    expect(formatHyperfineSummary(data.machine)).toBe('hyperfine (--runs 7)');
     expect(formatBuildLabel(data.machine)).toBe('unknown');
 
     const timedCat = data.categories.find(cat => cat.id === 'cold-start');
@@ -222,6 +223,56 @@ describe('normalizeBenchmarks', () => {
         },
       ],
     });
+  });
+
+  test('keeps zero warmup without borrowing run counts from a different benchmark', () => {
+    const data = normalizeBenchmarks(
+      {
+        environment: { hyperfine_version: 'hyperfine 2.0.0', warmup: 0 },
+        benchmarks: {
+          port_discovery: [{ name: 'garrote list', mean_ms: 10, runs: 7 }],
+          cold_start: [{ name: 'garrote --version', mean_ms: 5 }],
+        },
+      },
+      DEFAULTS
+    );
+
+    const cold = data.categories.find(cat => cat.id === 'cold-start')?.payload;
+    expect(cold).toMatchObject({ kind: 'timed', runs: undefined });
+    expect(renderBenchmarksMarkdown(data, BENCH_URL)).toStartWith(
+      'Measured: hyperfine 2.0.0 (--warmup 0).'
+    );
+  });
+
+  test('keeps the measured count when it contradicts the environment and omits shared runs', () => {
+    const data = normalizeBenchmarks(
+      {
+        environment: { runs: 1000, warmup: 0 },
+        benchmarks: { cold_start: [{ name: 'garrote --version', mean_ms: 5, runs: 7 }] },
+      },
+      DEFAULTS
+    );
+
+    const cold = data.categories.find(cat => cat.id === 'cold-start')?.payload;
+    expect(cold).toMatchObject({ kind: 'timed', runs: 7 });
+    expect(formatHyperfineSummary(data.machine)).toBe('hyperfine (--warmup 0)');
+  });
+
+  test('omits shared runs when a displayed rival has a different count', () => {
+    const data = normalizeBenchmarks(
+      {
+        benchmarks: {
+          port_discovery: [
+            { name: 'garrote list', mean_ms: 10, runs: 1000 },
+            { name: 'lsof', mean_ms: 60, runs: 7 },
+          ],
+          cold_start: [{ name: 'garrote --version', mean_ms: 5, runs: 1000 }],
+        },
+      },
+      DEFAULTS
+    );
+
+    expect(formatHyperfineSummary(data.machine)).toBe('hyperfine');
   });
 
   test('reports pending state across all categories when no valid garrote measurements exist', () => {
