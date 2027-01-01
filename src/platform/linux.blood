@@ -28,6 +28,12 @@ priv struct NetSocketEntry {
 }
 
 @derive(Copy, std.Eq)
+priv enum NetProtocol {
+    Tcp,
+    Udp,
+}
+
+@derive(Copy, std.Eq)
 priv enum ProcReadResult {
     Ok,
     Denied,
@@ -40,62 +46,50 @@ priv fn parse_hex_u64(raw: view str) -> Option<u64> {
     if s.is_empty() || s.len() > 16u64 {
         return .None
     }
-    try {
-        .Some(std.num.parse_u64_radix(s, 16u8)?)
-    } catch {
-        std.Malformed { .. } => .None,
-        std.Overflow {} => .None,
-    }
-}
-
-priv fn parse_u32_opt(s: view str) -> Option<u32> {
-    try {
-        .Some(std.num.parse_u32(s)?)
-    } catch {
-        std.Malformed { .. } => .None,
-        std.Overflow {} => .None,
-    }
+    try std.num.parse_u64_radix(s, 16u8)
 }
 
 priv fn parse_proc_stat(raw: [u8]) -> Option<ProcStatParsed> {
-    let text = std.text.from_utf8_lossy(raw)
-    let first_open = (try text.find("(")).ok()?
-    let last_close = (try text.rfind(")")).ok()?
-    if last_close <= first_open {
-        return .None
+    try {
+        let text = std.text.from_utf8_lossy(raw)
+        let first_open = text.find("(")?
+        let last_close = text.rfind(")")?
+        if last_close <= first_open {
+            return .None
+        }
+        let pid_text = std.text.trim_view(text[..first_open])
+        let pid = std.num.parse_i32(pid_text)?
+        if pid < 1 {
+            return .None
+        }
+        let comm = text[first_open + 1u64..last_close].clone()
+        let rest = std.text.trim_view(text[last_close + 1u64..])
+        let fields = std.text.words_views(rest)
+        if fields.len() <= 19u64 {
+            return .None
+        }
+        let num_threads = std.text.parse_u64(fields[17u64])?
+        let raw_zombie = fields[0u64] == "Z"
+        let state: ProcState = match fields[0u64] {
+            "Z" => if num_threads > 1u64 { .Alive } else { .Zombie },
+            "T" | "t" => .Stopped,
+            "R" | "S" | "D" | "I" | "W" => .Alive,
+            _ => .Other,
+        }
+        let ppid = std.num.parse_i32(fields[1u64])?
+        if ppid < 0 {
+            return .None
+        }
+        let start_token = std.text.parse_u64(fields[19u64])?
+        ProcStatParsed {
+            pid: pid,
+            comm: comm,
+            state: state,
+            raw_zombie: raw_zombie,
+            ppid: ppid,
+            start_token: start_token,
+        }
     }
-    let pid_text = std.text.trim_view(text[..first_open])
-    let pid = parse_i32_opt(pid_text)?
-    if pid < 1 {
-        return .None
-    }
-    let comm = text[first_open + 1u64..last_close].clone()
-    let rest = std.text.trim_view(text[last_close + 1u64..])
-    let fields = std.text.words_views(rest)
-    if fields.len() <= 19u64 {
-        return .None
-    }
-    let num_threads = parse_u64_opt(fields[17u64])?
-    let raw_zombie = fields[0u64] == "Z"
-    let state: ProcState = match fields[0u64] {
-        "Z" => if num_threads > 1u64 { .Alive } else { .Zombie },
-        "T" | "t" => .Stopped,
-        "R" | "S" | "D" | "I" | "W" => .Alive,
-        _ => .Other,
-    }
-    let ppid = parse_i32_opt(fields[1u64])?
-    if ppid < 0 {
-        return .None
-    }
-    let start_token = parse_u64_opt(fields[19u64])?
-    .Some(ProcStatParsed {
-        pid: pid,
-        comm: comm,
-        state: state,
-        raw_zombie: raw_zombie,
-        ppid: ppid,
-        start_token: start_token,
-    })
 }
 
 priv fn parse_proc_cmdline(raw: [u8]) -> str {
@@ -127,14 +121,12 @@ priv fn parse_proc_status(raw: [u8]) -> ProcStatusParsed {
             let fields = std.text.words_views(rest)
             // Linux /proc/<pid>/status Uid columns are real, effective, saved, fs; column 1 matches macOS cr_uid.
             if fields.len() >= 2u64 {
-                if parse_u32_opt(fields[1u64]) is .Some(parsed) {
-                    uid = parsed
-                }
+                uid = std.num.parse_u32(fields[1u64]) ?? uid
             }
         } else if strip_prefix_view(line, "VmRSS:") is .Some(rest) {
             let fields = std.text.words_views(rest)
             if !fields.is_empty() {
-                let kb = parse_u64_opt(fields[0u64]) ?? 0u64
+                let kb = std.text.parse_u64(fields[0u64]) ?? 0u64
                 if kb <= std.u64.MAX / 1024u64 {
                     rss_bytes = kb * 1024u64
                 }
@@ -163,19 +155,13 @@ priv fn parse_proc_status(raw: [u8]) -> ProcStatusParsed {
     }
 }
 
-priv fn is_linux_kernel_thread(raw_zombie: bool, has_vm_size: bool, kthread: Option<bool>) -> bool {
-    if raw_zombie {
-        return false
-    }
-    match kthread {
-        .Some(is_kt) => is_kt,
-        .None => !has_vm_size,
-    }
+priv fn is_linux_kernel_thread(stat: ProcStatParsed, status: ProcStatusParsed) -> bool {
+    !stat.raw_zombie && (status.kthread ?? !status.has_vm_size)
 }
 
 priv fn parse_proc_net_table(
     raw: [u8],
-    is_udp: bool,
+    protocol: NetProtocol,
     extra_ports: ExtraPorts,
 ) -> Vec<NetSocketEntry> {
     let text = std.text.from_utf8_lossy(raw)
@@ -190,7 +176,7 @@ priv fn parse_proc_net_table(
             continue
         }
         let st = fields[3u64]
-        let kind: SocketKind = if is_udp {
+        let kind: SocketKind = if protocol == .Udp {
             if st == "07" || st == "01" {
                 .Datagram
             } else {
@@ -204,7 +190,7 @@ priv fn parse_proc_net_table(
             continue
         }
         let local_addr = fields[1u64]
-        let .Some(colon) = (try local_addr.rfind(":")).ok() else { continue }
+        let colon = local_addr.rfind(":") ?? continue
         let .Some(port_u64) = parse_hex_u64(local_addr[colon + 1u64..]) else { continue }
         if port_u64 == 0u64 || port_u64 > 65535u64 {
             continue
@@ -213,8 +199,8 @@ priv fn parse_proc_net_table(
         if !extra_ports.accepts(kind, local_port) {
             continue
         }
-        let .Some(uid_u32) = parse_u32_opt(fields[7u64]) else { continue }
-        let .Some(inode) = parse_u64_opt(fields[9u64]) else { continue }
+        let uid_u32 = std.num.parse_u32(fields[7u64]) ?? continue
+        let inode = std.text.parse_u64(fields[9u64]) ?? continue
         if inode == 0u64 {
             continue
         }
@@ -231,7 +217,7 @@ priv fn parse_proc_net_table(
 priv fn parse_socket_link_inode(target: str) -> Option<u64> {
     let rest = strip_prefix_view(target, "socket:[")?
     let inner = strip_suffix_view(rest, "]")?
-    parse_u64_opt(inner)
+    try std.text.parse_u64(inner)
 }
 
 priv fn deduplicate_ports(ports: Vec<PortBinding>) -> Vec<PortBinding> {
@@ -262,19 +248,22 @@ priv fn read_proc_file(path: str, mut scratch: std.bytes.Bytes) -> ProcReadResul
 }
 
 priv fn load_linux_protocol_tables(
-    paths: [str],
-    is_udp: bool,
+    protocol: NetProtocol,
     extra_ports: ExtraPorts,
     strict: bool,
     mut scratch: std.bytes.Bytes,
     mut out: Vec<NetSocketEntry>,
 ) -> bool needs { std.sys.Fs } {
     let read_any = false
+    let paths: [str] = match protocol {
+        .Tcp => ["/proc/net/tcp", "/proc/net/tcp6"],
+        .Udp => ["/proc/net/udp", "/proc/net/udp6"],
+    }
     for path in paths {
         match read_proc_file(path, mut scratch) {
             .Ok => {
                 read_any = true
-                let parsed = parse_proc_net_table(scratch.view_of(), is_udp, extra_ports)
+                let parsed = parse_proc_net_table(scratch.view_of(), protocol, extra_ports)
                 out.append_move(move parsed)
             },
             .Denied | .Failed => {
@@ -294,25 +283,11 @@ priv fn load_linux_net_sockets(
     mut scratch: std.bytes.Bytes,
 ) -> Option<Vec<NetSocketEntry>> needs { std.sys.Fs } {
     let all: Vec<NetSocketEntry> = []
-    if !load_linux_protocol_tables(
-        ["/proc/net/tcp", "/proc/net/tcp6"],
-        false,
-        extra_ports,
-        strict,
-        mut scratch,
-        mut all,
-    ) {
+    if !load_linux_protocol_tables(.Tcp, extra_ports, strict, mut scratch, mut all) {
         return .None
     }
     if !extra_ports.udp.is_empty() {
-        let udp_ok = load_linux_protocol_tables(
-            ["/proc/net/udp", "/proc/net/udp6"],
-            true,
-            extra_ports,
-            strict,
-            mut scratch,
-            mut all,
-        )
+        let udp_ok = load_linux_protocol_tables(.Udp, extra_ports, strict, mut scratch, mut all)
         if !udp_ok && strict {
             return .None
         }
@@ -414,9 +389,7 @@ priv fn scan_linux_ports(
     mut scratch: std.bytes.Bytes,
     mut inaccessible: u32,
 ) -> Option<Vec<PortBinding>> needs { std.sys.Fs } {
-    let .Some(net_entries) = load_linux_net_sockets(include_hidden, extra_ports, mut scratch) else {
-        return .None
-    }
+    let net_entries = load_linux_net_sockets(include_hidden, extra_ports, mut scratch)?
     if net_entries.is_empty() && !include_hidden {
         return .Some([])
     }
@@ -493,15 +466,11 @@ priv fn fill_port_owner_cmdlines(
 pub fn linux_snapshot(mode: SnapshotMode, extra_ports: ExtraPorts) -> Snapshot needs { std.sys.Fs } {
     let scan_all_ports = mode.includes_ports()
     let defer_cmdline = mode is .PortOwnerDetails
-    let .Some(self_link) = (try std.sys.Fs.read_link("/proc/self")).ok() else {
-        return Snapshot.failed()
-    }
+    let self_link = std.sys.Fs.read_link("/proc/self") ?? return Snapshot.failed()
     if self_link != "${std.os.current_pid()}" {
         return Snapshot.failed()
     }
-    let .Some(entries) = (try std.sys.Fs.list("/proc")).ok() else {
-        return Snapshot.failed()
-    }
+    let entries = std.sys.Fs.list("/proc") ?? return Snapshot.failed()
     let scratch = std.bytes.Bytes.with_capacity(4096u64)
     let procs: Vec<ProcessInfo> = []
     let inaccessible: u32 = 0u32
@@ -510,7 +479,7 @@ pub fn linux_snapshot(mode: SnapshotMode, extra_ports: ExtraPorts) -> Snapshot n
         if !is_ascii_digits(entry.name) {
             continue
         }
-        let .Some(pid) = parse_i32_opt(entry.name) else { continue }
+        let pid = std.num.parse_i32(entry.name) ?? continue
         if pid < 1 {
             continue
         }
@@ -522,7 +491,7 @@ pub fn linux_snapshot(mode: SnapshotMode, extra_ports: ExtraPorts) -> Snapshot n
             continue
         }
         let status = parse_proc_status(scratch.view_of())
-        if is_linux_kernel_thread(stat.raw_zombie, status.has_vm_size, status.kthread) {
+        if is_linux_kernel_thread(stat, status) {
             continue
         }
         let cmdline = if defer_cmdline {

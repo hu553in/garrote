@@ -1,12 +1,7 @@
 namespace garrote
 
 priv fn expect_err(args: Vec<str>) -> Option<CliError> {
-    try {
-        let _ = parse_args(args)?
-        .None
-    } catch {
-        CliError { message, json } => .Some(CliError { message: message, json: json }),
-    }
+    (try parse_args(args)).err()
 }
 
 priv fn assert_cli_err(args: Vec<str>) {
@@ -87,10 +82,10 @@ test "cli list disambiguation and double-dash escape" {
     }
 
     let c6 = parse_args(["-9ty", ":3000"])?
-    assert c6 is .Kill(KillOpts { policy: .Force, tree: true, yes: true, .. })
+    assert c6 is .Kill(KillOptions { policy: .Force, tree: true, yes: true, .. })
 
     let c7 = parse_args(["--force", "--yes", ":3000"])?
-    assert c7 is .Kill(KillOpts { policy: .Force, yes: true, .. })
+    assert c7 is .Kill(KillOptions { policy: .Force, yes: true, .. })
 }
 
 test "cli --ancestors requires filtered human list output and respects --" {
@@ -242,16 +237,16 @@ test "cli signals OS-aware, attached short forms, and numeric bounds" {
 }
 
 test "cli timeout parsing and bounds" {
-    assert parse_args(["--bleed", "--timeout", "100ms", ":3000"])? is .Kill(KillOpts { policy: .Bleed(100u64), .. })
-    assert parse_args(["--timeout", "86400000ms", ":3000"])? is .Kill(KillOpts { policy: .Bleed(86400000u64), .. })
-    assert parse_args(["--timeout=1.5s", ":3000"])? is .Kill(KillOpts { policy: .Bleed(1500u64), .. })
-    assert parse_args(["--timeout", "86400.000s", ":3000"])? is .Kill(KillOpts { policy: .Bleed(86400000u64), .. })
-    assert parse_args(["--timeout", "1.5m", ":3000"])? is .Kill(KillOpts { policy: .Bleed(90000u64), .. })
-    assert parse_args(["--timeout", "0.5h", ":3000"])? is .Kill(KillOpts { policy: .Bleed(1800000u64), .. })
-    assert parse_args(["--timeout", "24h", ":3000"])? is .Kill(KillOpts { policy: .Bleed(86400000u64), .. })
-    assert parse_args(["--timeout", "0.0015h", ":3000"])? is .Kill(KillOpts { policy: .Bleed(5400u64), .. })
-    assert parse_args(["--timeout", "0.0016666667m", ":3000"])? is .Kill(KillOpts { policy: .Bleed(100u64), .. })
-    assert parse_args(["--timeout", "0.0000277778h", ":3000"])? is .Kill(KillOpts { policy: .Bleed(100u64), .. })
+    assert parse_args(["--bleed", "--timeout", "100ms", ":3000"])? is .Kill(KillOptions { policy: .Bleed(100u64), .. })
+    assert parse_args(["--timeout", "86400000ms", ":3000"])? is .Kill(KillOptions { policy: .Bleed(86400000u64), .. })
+    assert parse_args(["--timeout=1.5s", ":3000"])? is .Kill(KillOptions { policy: .Bleed(1500u64), .. })
+    assert parse_args(["--timeout", "86400.000s", ":3000"])? is .Kill(KillOptions { policy: .Bleed(86400000u64), .. })
+    assert parse_args(["--timeout", "1.5m", ":3000"])? is .Kill(KillOptions { policy: .Bleed(90000u64), .. })
+    assert parse_args(["--timeout", "0.5h", ":3000"])? is .Kill(KillOptions { policy: .Bleed(1800000u64), .. })
+    assert parse_args(["--timeout", "24h", ":3000"])? is .Kill(KillOptions { policy: .Bleed(86400000u64), .. })
+    assert parse_args(["--timeout", "0.0015h", ":3000"])? is .Kill(KillOptions { policy: .Bleed(5400u64), .. })
+    assert parse_args(["--timeout", "0.0016666667m", ":3000"])? is .Kill(KillOptions { policy: .Bleed(100u64), .. })
+    assert parse_args(["--timeout", "0.0000277778h", ":3000"])? is .Kill(KillOptions { policy: .Bleed(100u64), .. })
 
     assert_cli_err(["--timeout", "99ms", ":3000"])
     assert_cli_err(["--timeout", "500", ":3000"])

@@ -42,30 +42,26 @@ pub fn posix_send_signal(pid: i32, sig: i32) -> SignalOutcome needs { std.sys.Pr
     }
 }
 
-priv fn open_read_nonblock(path: str) -> Option<std.os.Fd> needs { std.sys.Fs } {
-    (try std.sys.Fs.open(path, .ReadNonBlock)).ok()
-}
-
 priv fn open_private_tty_nonblock() -> Option<std.os.Fd> needs { std.sys.Fs, MacosProcFfi } {
     match std.os.target() {
         .Linux => {
-            if open_read_nonblock("/proc/self/fd/0") is .Some(fd) {
+            if (try std.sys.Fs.open("/proc/self/fd/0", .ReadNonBlock)) is .Ok(fd) {
                 return .Some(fd)
             }
-            open_read_nonblock("/dev/tty")
+            try std.sys.Fs.open("/dev/tty", .ReadNonBlock)
         },
         .MacOs => {
             if macos_stdin_tty_path() is .Some(path) {
-                return open_read_nonblock(path)
+                return try std.sys.Fs.open(path, .ReadNonBlock)
             }
             .None
         },
-        _ => open_read_nonblock("/dev/tty"),
+        _ => try std.sys.Fs.open("/dev/tty", .ReadNonBlock),
     }
 }
 
 priv fn open_signal_watcher() -> Option<std.sys.SignalWatcher> needs { std.sys.Signals } {
-    (try std.sys.Signals.open([.Int])).ok()
+    try std.sys.Signals.open([.Int])
 }
 
 priv fn close_signal_watcher(
@@ -90,11 +86,7 @@ priv fn poll_and_drain_sigint(
         return true
     }
     if watcher is .Some(w) {
-        let got = try {
-            std.sys.Signals.try_recv(w)?
-        } catch {
-            std.sys.IoError { .. } => .None,
-        }
+        let got = std.sys.Signals.try_recv(w) ?? .None
         if got.is_some() {
             interrupted.store(true, .Release)
             return true
@@ -108,12 +100,7 @@ priv fn register_poll_readable(
     fd: std.os.BorrowedFd,
     token: std.sys.Token,
 ) -> bool needs { std.sys.Poll } {
-    try {
-        std.sys.Poll.register_fd(mut poller, fd, token, std.sys.Interest.of(.Readable))?
-        true
-    } catch {
-        std.sys.IoError { .. } => false,
-    }
+    (try std.sys.Poll.register_fd(mut poller, fd, token, std.sys.Interest.of(.Readable))).is_ok()
 }
 
 priv fn read_tty_line_nonblock(
@@ -128,9 +115,7 @@ priv fn read_tty_line_nonblock(
     }
     defer std.sys.Fs.close_quiet(move tty_fd)
 
-    let .Some(poller) = (try std.sys.Poll.open()).ok() else {
-        return .Failed
-    }
+    let poller = std.sys.Poll.open() ?? return .Failed
     defer {
         let _ = try std.sys.Poll.close(mut poller)
     }
@@ -277,11 +262,7 @@ pub layer Platform.Live: Platform needs {
             ms * 1000000u64
         }
         if watcher is .Some(w) {
-            let got = try {
-                std.sys.Signals.wait(w, .Some(ns))?
-            } catch {
-                std.sys.IoError { .. } => .None,
-            }
+            let got = std.sys.Signals.wait(w, .Some(ns)) ?? .None
             if got.is_some() {
                 interrupted.store(true, .Release)
                 return false

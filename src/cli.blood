@@ -1,5 +1,7 @@
 namespace garrote
 
+priv const DEFAULT_TIMEOUT_MS: u64 = 4000u64
+
 priv struct GarroteCliSpec {
     spec: cli.Spec
     kill_cmd: cli.CmdId
@@ -93,10 +95,6 @@ priv fn has_flag(m: cli.Matches, cmd: cli.CmdId, name: str) -> bool {
     cli.count_hits(m, cmd, name) > 0u64
 }
 
-priv fn first_text(m: cli.Matches, cmd: cli.CmdId, name: str) -> Option<str> {
-    cli.texts(m, cmd, name).get_cloned(0u64)
-}
-
 priv fn parse_port_str(s: view str) -> u16 fails { ParseMsg } {
     if !is_ascii_digits(s) {
         fail parse_fail("invalid port '$s': expected 1..65535")
@@ -187,7 +185,7 @@ priv fn parse_scaled_duration_ms(
     if num_str.is_empty() {
         fail invalid_timeout_err(raw)
     }
-    let split_opt: Option<std.text.Pair> = (try std.text.split_once(num_str, ".")).ok()
+    let split_opt: Option<std.text.Pair> = try std.text.split_once(num_str, ".")
     let (whole_str, frac_opt): (str, Option<str>) = match split_opt {
         .None => (num_str.to_owned(), .None),
         .Some(pair) => (pair.before.clone(), .Some(pair.after.clone())),
@@ -371,7 +369,7 @@ pub fn parse_args(args: Vec<str>) -> Command fails { CliError } {
             } else {
                 .Flat
             }
-            return .List(ListOpts {
+            return .List(ListOptions {
                 ports_only: ports_only,
                 view: view,
                 full: full,
@@ -393,11 +391,11 @@ pub fn parse_args(args: Vec<str>) -> Command fails { CliError } {
             fail parse_fail("--json cannot be combined with --quiet (-q)")
         }
 
-        let signal_opt: Option<i32> = match first_text(m, cfg.kill_cmd, "signal") {
+        let signal_opt: Option<i32> = match cli.texts(m, cfg.kill_cmd, "signal").get_cloned(0u64) {
             .Some(raw_sig) => .Some(parse_signal_str(raw_sig)?),
             .None => .None,
         }
-        let timeout_opt: Option<u64> = match first_text(m, cfg.kill_cmd, "timeout") {
+        let timeout_opt: Option<u64> = match cli.texts(m, cfg.kill_cmd, "timeout").get_cloned(0u64) {
             .Some(raw_dur) => .Some(parse_duration_ms(raw_dur)?),
             .None => .None,
         }
@@ -418,7 +416,7 @@ pub fn parse_args(args: Vec<str>) -> Command fails { CliError } {
             .Bleed(timeout_opt ?? DEFAULT_TIMEOUT_MS)
         }
 
-        .Kill(KillOpts {
+        .Kill(KillOptions {
             policy: policy,
             tree: tree,
             full: full,

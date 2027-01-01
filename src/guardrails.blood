@@ -27,15 +27,11 @@ pub enum ProcLiveness {
     Interrupted,
 }
 
-pub struct GuardrailCtx {
-    self_pid: i32
-    ancestors: Set<i32>
-    ancestor_cutoff: Option<u64>
-    os: std.os.Os
-}
-
-priv fn is_valid_kill_pid(pid: i32) -> bool {
-    pid >= MIN_PID
+pub struct GuardrailContext {
+    pub self_pid: i32
+    pub ancestors: Set<i32>
+    pub ancestor_cutoff: Option<u64>
+    pub os: std.os.Os
 }
 
 pub fn format_zombie_error(pid: i32, ppid: i32) -> str {
@@ -43,10 +39,10 @@ pub fn format_zombie_error(pid: i32, ppid: i32) -> str {
 }
 
 pub struct SubtreeGuard {
-    enabled: bool
-    ppid_by_pid: Map<i32, i32>
-    protected: Set<i32>
-    direct_allowed: Set<i32>
+    pub enabled: bool
+    pub ppid_by_pid: Map<i32, i32>
+    pub protected: Set<i32>
+    pub direct_allowed: Set<i32>
 }
 
 pub fn SubtreeGuard.disabled() -> SubtreeGuard {
@@ -183,8 +179,8 @@ priv fn is_protected_daemon_for_os(name: str, os: std.os.Os) -> bool {
     }
 }
 
-pub fn GuardrailCtx.from_procs(procs: Vec<ProcessInfo>) -> GuardrailCtx needs { Platform } {
-    let ctx = GuardrailCtx {
+pub fn GuardrailContext.from_procs(procs: Vec<ProcessInfo>) -> GuardrailContext needs { Platform } {
+    let ctx = GuardrailContext {
         self_pid: Platform.self_pid(),
         ancestors: Set.new(),
         ancestor_cutoff: .None,
@@ -210,12 +206,12 @@ pub fn GuardrailCtx.from_procs(procs: Vec<ProcessInfo>) -> GuardrailCtx needs { 
     ctx
 }
 
-pub fn GuardrailCtx.evaluate(
-    ctx: GuardrailCtx,
+pub fn GuardrailContext.evaluate(
+    ctx: GuardrailContext,
     proc: ProcessInfo,
     explicit_pid: bool,
 ) -> GuardrailDecision {
-    if !is_valid_kill_pid(proc.pid) {
+    if proc.pid < MIN_PID {
         return .BlockHard("refused pid ${proc.pid} (must be >= $MIN_PID)")
     }
     if proc.pid == ctx.self_pid {
@@ -242,7 +238,7 @@ pub fn GuardrailCtx.evaluate(
     .Allow
 }
 
-pub fn GuardrailCtx.tree_boundaries(ctx: GuardrailCtx, procs: Vec<ProcessInfo>) -> Set<i32> {
+pub fn GuardrailContext.tree_boundaries(ctx: GuardrailContext, procs: Vec<ProcessInfo>) -> Set<i32> {
     let boundaries: Set<i32> = Set.new()
     for p in procs {
         if ctx.evaluate(p, false) != .Allow {
@@ -256,7 +252,7 @@ pub fn safe_send_signal(key: ProcKey, sig: i32) -> SafeSignalResult needs { Plat
     if Platform.is_interrupted() {
         return .Interrupted
     }
-    if !is_valid_kill_pid(key.pid) || key.pid == Platform.self_pid() {
+    if key.pid < MIN_PID || key.pid == Platform.self_pid() {
         return .BlockedGuardrail
     }
     match verify_start_token(key) {

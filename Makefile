@@ -61,7 +61,7 @@ lint-fix: require-site-deps
 .PHONY: check-blood
 check-blood:
 	"$(BLOOD)" check
-	"$(BLOOD)" lint --dead src
+	"$(BLOOD)" lint --dead src | awk '{ print } / advice lint\[/ { found = 1 } END { exit found }'
 	@version="$$(awk -F'"' '/^[[:space:]]*toolchain:/ { print $$2; exit }' package.blood)"; \
 	newline=$$'\n'; \
 	notice="$$newline$$(cat NOTICE)$$newline"; \

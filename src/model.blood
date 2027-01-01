@@ -8,7 +8,6 @@ pub const EXIT_INVALID_ARGS: u8 = 2u8
 pub const EXIT_PARTIAL_ERROR: u8 = 3u8
 pub const EXIT_NEEDS_CONFIRMATION: u8 = 4u8
 pub const EXIT_INTERRUPTED: u8 = 130u8
-pub const DEFAULT_TIMEOUT_MS: u64 = 4000u64
 pub const MIN_TIMEOUT_MS: u64 = 100u64
 pub const MAX_TIMEOUT_MS: u64 = 86400000u64
 pub const SIGKILL_WAIT_MS: u64 = 1000u64
@@ -132,24 +131,6 @@ pub fn strip_suffix_view(s: view str, suffix: view str) -> Option<view str> from
         .Some(s[..s.len() - suffix.len()])
     } else {
         .None
-    }
-}
-
-pub fn parse_u64_opt(s: view str) -> Option<u64> {
-    try {
-        .Some(std.text.parse_u64(s)?)
-    } catch {
-        std.Malformed { .. } => .None,
-        std.Overflow {} => .None,
-    }
-}
-
-pub fn parse_i32_opt(s: view str) -> Option<i32> {
-    try {
-        .Some(std.num.parse_i32(s)?)
-    } catch {
-        std.Malformed { .. } => .None,
-        std.Overflow {} => .None,
     }
 }
 
@@ -292,7 +273,7 @@ pub enum KillPolicy {
 }
 
 @derive(std.Eq, std.Show)
-pub struct KillOpts {
+pub struct KillOptions {
     pub policy: KillPolicy
     pub tree: bool
     pub full: bool
@@ -313,7 +294,7 @@ pub enum ListView {
 }
 
 @derive(std.Eq, std.Show)
-pub struct ListOpts {
+pub struct ListOptions {
     pub ports_only: bool
     pub view: ListView
     pub full: bool
@@ -328,8 +309,8 @@ pub enum Command {
     Version,
     Completion(cli.Shell),
     EmptyArgs,
-    List(ListOpts),
-    Kill(KillOpts),
+    List(ListOptions),
+    Kill(KillOptions),
 }
 
 @derive(std.Eq, std.Show)
@@ -444,7 +425,7 @@ pub struct ErrorReportJson {
     pub error: str
 }
 
-pub fn make_no_signal_result(
+pub fn KillResultJson.without_signal(
     proc: ProcessInfo,
     ports: Vec<str>,
     outcome: KillOutcome,

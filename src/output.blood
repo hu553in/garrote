@@ -25,10 +25,6 @@ priv fn write_stdout_line(s: str) -> bool needs { std.sys.Stdio } {
     write_stdout("$s\n")
 }
 
-priv fn write_stderr_line(s: str) needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln(s)
-}
-
 priv fn format_rss(bytes: u64) -> str {
     if bytes == 0u64 {
         return "0B"
@@ -90,7 +86,7 @@ priv fn truncate_human_text(move s: str, max_len: u64) -> str {
     "${head}..."
 }
 
-priv fn format_display_cmd(name: str, cmdline: str, is_zombie: bool, full: bool, max_len: u64) -> str {
+priv fn format_display_cmd(name: str, cmdline: str, is_zombie: bool, max_len: Option<u64>) -> str {
     let base = if !cmdline.is_empty() {
         sanitize_human_text(cmdline)
     } else if is_zombie {
@@ -98,15 +94,14 @@ priv fn format_display_cmd(name: str, cmdline: str, is_zombie: bool, full: bool,
     } else {
         sanitize_human_text(name)
     }
-    if full {
-        base
-    } else {
-        truncate_human_text(move base, max_len)
+    match max_len {
+        .Some(n) => truncate_human_text(move base, n),
+        .None => base,
     }
 }
 
 priv fn format_cmd(proc: ProcessInfo, full: bool) -> str {
-    format_display_cmd(proc.name, proc.cmdline, proc.state == .Zombie, full, 72u64)
+    format_display_cmd(proc.name, proc.cmdline, proc.state == .Zombie, if full { .None } else { .Some(72u64) })
 }
 
 priv fn join_ports_or_dash(items: Vec<str>) -> str {
@@ -150,19 +145,13 @@ priv fn format_proc_columns(p: ProcessInfo, ports: Vec<str>, include_ppid: bool,
 }
 
 priv fn ports_width_for_targets(targets: Vec<KillTarget>) -> u64 {
-    let w = COL_PORTS
-    for t in targets {
-        w = std.num.max(w, join_ports_or_dash(t.ports).len())
-    }
-    w
+    targets.fold(COL_PORTS, { w, t => std.num.max(w, join_ports_or_dash(t.ports).len()) })
 }
 
 priv fn ports_width_for_list(res: ListResolution) -> u64 {
-    let w = COL_PORTS
-    for p in res.processes {
-        w = std.num.max(w, join_ports_or_dash(format_proc_ports(p.pid, res.ports_by_pid)).len())
-    }
-    w
+    res.processes.fold(COL_PORTS, { w, p =>
+        std.num.max(w, join_ports_or_dash(format_proc_ports(p.pid, res.ports_by_pid)).len())
+    })
 }
 
 pub fn print_help() -> bool needs { std.sys.Stdio } {
@@ -216,12 +205,8 @@ pub fn print_help() -> bool needs { std.sys.Stdio } {
 }
 
 pub fn print_empty_args_usage() needs { std.sys.Stdio } {
-    write_stderr_line("usage: garrote [FLAGS] <TARGET>...  |  garrote list --ports")
-    write_stderr_line("try:   garrote --help")
-}
-
-pub fn print_version() -> bool needs { std.sys.Stdio } {
-    write_stdout_line("garrote $VERSION")
+    std.sys.Stdio.eprintln("usage: garrote [FLAGS] <TARGET>...  |  garrote list --ports")
+    std.sys.Stdio.eprintln("try:   garrote --help")
 }
 
 pub fn emit_cli_error(err: CliError) -> bool needs { std.sys.Stdio } {
@@ -235,7 +220,7 @@ pub fn emit_cli_error(err: CliError) -> bool needs { std.sys.Stdio } {
         write_stdout_line(std.json.encode(rep))
     } else {
         let safe_msg = sanitize_human_text(err.message)
-        write_stderr_line("garrote: $safe_msg")
+        std.sys.Stdio.eprintln("garrote: $safe_msg")
         true
     }
 }
@@ -271,7 +256,7 @@ priv fn parse_selection(line: str, count: u64) -> Option<PromptDecision> {
         if p.is_empty() {
             return .None
         }
-        let .Some(num) = parse_u64_opt(p) else { return .None }
+        let num = std.text.parse_u64(p) ?? return .None
         if num < 1u64 || num > count {
             return .None
         }
@@ -283,9 +268,9 @@ priv fn parse_selection(line: str, count: u64) -> Option<PromptDecision> {
     .Some(.Selected(selected))
 }
 
-priv fn emit_confirmation_warnings(plan: ResolvedPlan, opts: KillOpts) needs { Platform, std.sys.Stdio } {
-    emit_warnings(plan.skipped, plan.hidden_ports, opts.extra_ports.connected.view_of())
-    emit_unmatched(plan.unmatched, opts.targets, .NeedsConfirmation, plan.inaccessible_count)
+priv fn emit_confirmation_warnings(plan: ResolvedPlan, options: KillOptions) needs { Platform, std.sys.Stdio } {
+    emit_warnings(plan.skipped, plan.hidden_ports, options.extra_ports.connected.view_of())
+    emit_unmatched(plan.unmatched, options.targets, .NeedsConfirmation, plan.inaccessible_count)
     for r in plan.pre_results {
         if r.outcome.is_error() {
             emit_error_result(r)
@@ -301,16 +286,19 @@ priv fn kill_action(policy: KillPolicy) -> str {
     }
 }
 
-pub fn prompt_confirmation(plan: ResolvedPlan, opts: KillOpts) -> PromptDecision needs { Platform, std.sys.Stdio } {
-    emit_confirmation_warnings(plan, opts)
+pub fn prompt_confirmation(
+    plan: ResolvedPlan,
+    options: KillOptions,
+) -> PromptDecision needs { Platform, std.sys.Stdio } {
+    emit_confirmation_warnings(plan, options)
     let count = plan.targets.len()
-    if !write_stdout(format_candidate_table(plan.targets, opts.full)) {
+    if !write_stdout(format_candidate_table(plan.targets, options.full)) {
         return .Failed
     }
-    if opts.tree && !write_stdout_line("All includes new descendants. Numbers select only listed processes.") {
+    if options.tree && !write_stdout_line("All includes new descendants. Numbers select only listed processes.") {
         return .Failed
     }
-    let action = kill_action(opts.policy)
+    let action = kill_action(options.policy)
     loop {
         if Platform.is_interrupted() {
             return .Interrupted
@@ -330,11 +318,11 @@ pub fn prompt_confirmation(plan: ResolvedPlan, opts: KillOpts) -> PromptDecision
                 return .Cancelled
             },
             .Failed => {
-                write_stderr_line("garrote: failed to read confirmation from TTY")
+                std.sys.Stdio.eprintln("garrote: failed to read confirmation from TTY")
                 return .Failed
             },
             .TooLong => {
-                write_stderr_line("selection too long. Enter 'a', 'n', or comma-separated numbers 1..$count")
+                std.sys.Stdio.eprintln("selection too long. Enter 'a', 'n', or comma-separated numbers 1..$count")
             },
             .Line(line) => {
                 if Platform.is_interrupted() {
@@ -343,7 +331,7 @@ pub fn prompt_confirmation(plan: ResolvedPlan, opts: KillOpts) -> PromptDecision
                 match parse_selection(line, count) {
                     .Some(decision) => return decision,
                     .None => {
-                        write_stderr_line("invalid selection. Enter 'a', 'n', or comma-separated numbers 1..$count")
+                        std.sys.Stdio.eprintln("invalid selection. Enter 'a', 'n', or comma-separated numbers 1..$count")
                     },
                 }
             },
@@ -358,13 +346,13 @@ priv fn emit_warnings(
 ) needs { std.sys.Stdio } {
     for sk in skipped {
         let safe_name = sanitize_human_text(sk.name)
-        write_stderr_line("warning: skipped pid ${sk.pid} ($safe_name): ${sk.reason.as_str()}")
+        std.sys.Stdio.eprintln("warning: skipped pid ${sk.pid} ($safe_name): ${sk.reason.as_str()}")
     }
     for hp in hidden_ports {
         if hp.proto == "tcp" && !std.slice.any(connected_ports, { p => p == hp.port }) {
-            write_stderr_line("port :${hp.port} is listening (uid=${hp.owner_uid}), PID hidden. ${hp.hint}")
+            std.sys.Stdio.eprintln("port :${hp.port} is listening (uid=${hp.owner_uid}), PID hidden. ${hp.hint}")
         } else {
-            write_stderr_line("port ${hp.proto}:${hp.port} is in use (uid=${hp.owner_uid}), PID hidden. ${hp.hint}")
+            std.sys.Stdio.eprintln("port ${hp.proto}:${hp.port} is in use (uid=${hp.owner_uid}), PID hidden. ${hp.hint}")
         }
     }
 }
@@ -387,22 +375,22 @@ priv fn emit_unmatched(
     let not_found = status == .NotFound
     if not_found && unmatched.len() != 1u64 {
         let message = if missing_port { "no visible matches" } else { "no matching processes found" }
-        write_stderr_line("garrote: $message")
+        std.sys.Stdio.eprintln("garrote: $message")
     } else {
         let prefix = if not_found { "garrote" } else { "warning" }
         for u in unmatched {
             let message = if macos_ports.contains(u) { "no visible match" } else { "no matching process" }
             let safe_u = sanitize_human_text(u)
-            write_stderr_line("$prefix: $message for '$safe_u'")
+            std.sys.Stdio.eprintln("$prefix: $message for '$safe_u'")
         }
     }
     if not_found && inaccessible_count > 0u32 {
         let noun = if inaccessible_count == 1u32 { "process" } else { "processes" }
         let retry = if missing_port { "" } else { " Retry with sudo." }
-        write_stderr_line("hint: $inaccessible_count $noun inaccessible.$retry")
+        std.sys.Stdio.eprintln("hint: $inaccessible_count $noun inaccessible.$retry")
     }
     if missing_port {
-        write_stderr_line("hint: an unmatched port may still be in use by a process Garrote can't inspect.")
+        std.sys.Stdio.eprintln("hint: an unmatched port may still be in use by a process Garrote can't inspect.")
     }
 }
 
@@ -412,14 +400,14 @@ priv fn emit_error_result(r: KillResultJson) needs { std.sys.Stdio } {
         .Some(e) => sanitize_human_text(e),
         .None => "pid ${r.pid} ($safe_name): kill error",
     }
-    write_stderr_line("garrote: $msg")
+    std.sys.Stdio.eprintln("garrote: $msg")
 }
 
-priv fn emit_kill_human(report: KillReportJson, opts: KillOpts) -> bool needs { Platform, std.sys.Stdio } {
-    let quiet = opts.quiet
-    let full = opts.full
-    emit_warnings(report.skipped, report.hidden_ports, opts.extra_ports.connected.view_of())
-    emit_unmatched(report.unmatched, opts.targets, report.status, report.inaccessible_count)
+priv fn emit_kill_human(report: KillReportJson, options: KillOptions) -> bool needs { Platform, std.sys.Stdio } {
+    let quiet = options.quiet
+    let full = options.full
+    emit_warnings(report.skipped, report.hidden_ports, options.extra_ports.connected.view_of())
+    emit_unmatched(report.unmatched, options.targets, report.status, report.inaccessible_count)
     if report.status == .NotFound {
         return true
     }
@@ -429,7 +417,7 @@ priv fn emit_kill_human(report: KillReportJson, opts: KillOpts) -> bool needs { 
         && report.hidden_ports.is_empty()
         && report.skipped.any({ sk => sk.reason == .ProtectedDaemon })
     {
-        write_stderr_line("hint: target protected daemons explicitly with pid:<PID>")
+        std.sys.Stdio.eprintln("hint: target protected daemons explicitly with pid:<PID>")
     }
 
     let ok = true
@@ -444,7 +432,7 @@ priv fn emit_kill_human(report: KillReportJson, opts: KillOpts) -> bool needs { 
                 .Some(s) => "last signal $s",
                 .None => "no signal sent",
             }
-            write_stderr_line("interrupted: pid ${r.pid} ($safe_name), $sig_info")
+            std.sys.Stdio.eprintln("interrupted: pid ${r.pid} ($safe_name), $sig_info")
             continue
         }
         if quiet {
@@ -454,8 +442,8 @@ priv fn emit_kill_human(report: KillReportJson, opts: KillOpts) -> bool needs { 
         let ports = if r.ports.is_empty() { "" } else { " [${join_ports_or_dash(r.ports)}]" }
         let wrote = match r.outcome {
             .WouldKill => {
-                let cmd = format_display_cmd(r.name, r.cmdline, false, full, 60u64)
-                write_stdout_line("would ${kill_action(opts.policy)} pid ${r.pid} ($safe_name)$ports $cmd")
+                let cmd = format_display_cmd(r.name, r.cmdline, false, if full { .None } else { .Some(60u64) })
+                write_stdout_line("would ${kill_action(options.policy)} pid ${r.pid} ($safe_name)$ports $cmd")
             },
             .SignalSent => {
                 let sig_str = r.final_signal ?? "-"
@@ -477,61 +465,61 @@ priv fn emit_kill_human(report: KillReportJson, opts: KillOpts) -> bool needs { 
     ok
 }
 
-pub fn emit_kill_report(report: KillReportJson, opts: KillOpts) -> bool needs { Platform, std.sys.Stdio } {
-    if opts.json {
+pub fn emit_kill_report(report: KillReportJson, options: KillOptions) -> bool needs { Platform, std.sys.Stdio } {
+    if options.json {
         write_stdout_line(std.json.encode(report))
     } else {
-        emit_kill_human(report, opts)
+        emit_kill_human(report, options)
     }
 }
 
 pub fn emit_kill_interrupted(
     move plan: ResolvedPlan,
-    opts: KillOpts,
+    options: KillOptions,
 ) needs { std.sys.Stdio } {
-    if opts.json {
-        let extra = [make_no_signal_result(t.proc, t.ports, .Interrupted, .None) for t in plan.targets]
-        let _ = write_stdout_line(std.json.encode(plan.into_report(.Interrupted, opts.dry_run, move extra)))
+    if options.json {
+        let extra = [KillResultJson.without_signal(t.proc, t.ports, .Interrupted, .None) for t in plan.targets]
+        let _ = write_stdout_line(std.json.encode(plan.into_report(.Interrupted, options.dry_run, move extra)))
     } else {
-        write_stderr_line("garrote: interrupted")
+        std.sys.Stdio.eprintln("garrote: interrupted")
     }
 }
 
 pub fn emit_kill_confirmation_required(
     move plan: ResolvedPlan,
-    opts: KillOpts,
+    options: KillOptions,
 ) -> bool needs { Platform, std.sys.Stdio } {
-    if opts.json {
-        let extra = [make_no_signal_result(t.proc, t.ports, .NeedsConfirmation, .None) for t in plan.targets]
+    if options.json {
+        let extra = [KillResultJson.without_signal(t.proc, t.ports, .NeedsConfirmation, .None) for t in plan.targets]
         write_stdout_line(std.json.encode(plan.into_report(.NeedsConfirmation, false, move extra)))
     } else {
-        emit_confirmation_warnings(plan, opts)
-        if opts.interactive {
-            write_stderr_line(
+        emit_confirmation_warnings(plan, options)
+        if options.interactive {
+            std.sys.Stdio.eprintln(
                 "garrote: confirmation required (--interactive requires a TTY; omit -i or pass --yes without -i):",
             )
         } else {
-            write_stderr_line("garrote: confirmation required (pass --yes in non-interactive mode):")
+            std.sys.Stdio.eprintln("garrote: confirmation required (pass --yes in non-interactive mode):")
         }
-        let table = format_candidate_table(plan.targets, opts.full)
-        write_stderr_line(table.trim_end())
+        let table = format_candidate_table(plan.targets, options.full)
+        std.sys.Stdio.eprintln(table.trim_end())
         true
     }
 }
 
-pub fn emit_kill_snapshot_error(move plan: ResolvedPlan, opts: KillOpts) needs { std.sys.Stdio } {
-    if opts.json {
-        let _ = write_stdout_line(std.json.encode(plan.into_report(.PartialError, opts.dry_run, [])))
+pub fn emit_kill_snapshot_error(move plan: ResolvedPlan, options: KillOptions) needs { std.sys.Stdio } {
+    if options.json {
+        let _ = write_stdout_line(std.json.encode(plan.into_report(.PartialError, options.dry_run, [])))
     } else {
-        write_stderr_line("garrote: failed to enumerate processes")
+        std.sys.Stdio.eprintln("garrote: failed to enumerate processes")
     }
 }
 
-pub fn emit_list_snapshot_error(move res: ListResolution, opts: ListOpts) needs { std.sys.Stdio } {
-    if opts.json {
+pub fn emit_list_snapshot_error(move res: ListResolution, options: ListOptions) needs { std.sys.Stdio } {
+    if options.json {
         let _ = write_stdout_line(std.json.encode(build_list_report(move res, .PartialError)))
     } else {
-        write_stderr_line("garrote: failed to enumerate processes")
+        std.sys.Stdio.eprintln("garrote: failed to enumerate processes")
     }
 }
 
@@ -562,7 +550,7 @@ priv fn build_list_report(move res: ListResolution, status: ReportStatus) -> Lis
     }
 }
 
-priv struct TreeRenderCtx {
+priv struct TreeRenderContext {
     by_pid: Map<i32, u64>
     children_map: Map<i32, Vec<i32>>
     full: bool
@@ -570,13 +558,19 @@ priv struct TreeRenderCtx {
     ports_w: u64
 }
 
+@derive(Copy)
+priv enum TreeBranch {
+    Root,
+    Middle,
+    Last,
+}
+
 priv fn render_tree_node(
     pid: i32,
     prefix: str,
-    is_last: bool,
-    is_root: bool,
+    branch: TreeBranch,
     res: ListResolution,
-    ctx: TreeRenderCtx,
+    ctx: TreeRenderContext,
     mut visited: Set<i32>,
     mut out: str,
 ) {
@@ -586,12 +580,10 @@ priv fn render_tree_node(
     let .Some(idx) = ctx.by_pid.lookup(pid) else { return }
     let p = res.processes[idx]
     let cols = format_proc_columns(p, format_proc_ports(p.pid, res.ports_by_pid), false, ctx.ports_w)
-    let branch = if is_root {
-        ""
-    } else if is_last {
-        "└─ "
-    } else {
-        "├─ "
+    let (connector, child_prefix) = match branch {
+        .Root => ("", ""),
+        .Middle => ("├─ ", "$prefix│  "),
+        .Last => ("└─ ", "$prefix   "),
     }
     let cmd_str = format_cmd(p, ctx.full)
     let role = if !ctx.show_roles {
@@ -601,47 +593,45 @@ priv fn render_tree_node(
     } else {
         "parent | "
     }
-    out.push("$cols | $role$prefix$branch$cmd_str\n")
+    out.push("$cols | $role$prefix$connector$cmd_str\n")
 
-    let child_prefix = if is_root {
-        ""
-    } else if is_last {
-        "$prefix   "
-    } else {
-        "$prefix│  "
-    }
     if ctx.children_map.get_view(pid) is .Some(kids) {
         let visible = [kid for kid in kids.view_of() if !visited.contains(kid)]
         for i in 0u64..visible.len() {
-            let last_kid = i + 1u64 == visible.len()
-            render_tree_node(visible[i], child_prefix, last_kid, false, res, ctx, mut visited, mut out)
+            let kid_branch: TreeBranch = if i + 1u64 == visible.len() { .Last } else { .Middle }
+            render_tree_node(visible[i], child_prefix, kid_branch, res, ctx, mut visited, mut out)
         }
     }
 }
 
-priv fn emit_list_human(res: ListResolution, opts: ListOpts, status: ReportStatus) -> bool needs { Platform, std.sys.Stdio } {
-    if !opts.targets.is_empty() {
-        emit_warnings([], res.hidden_ports, opts.extra_ports.connected.view_of())
-        emit_unmatched(res.unmatched, opts.targets, status, res.inaccessible_count)
-    } else if opts.ports_only && !res.hidden_ports.is_empty() {
+priv fn emit_list_human(
+    res: ListResolution,
+    options: ListOptions,
+    status: ReportStatus,
+) -> bool needs { Platform, std.sys.Stdio } {
+    if !options.targets.is_empty() {
+        emit_warnings([], res.hidden_ports, options.extra_ports.connected.view_of())
+        emit_unmatched(res.unmatched, options.targets, status, res.inaccessible_count)
+    } else if options.ports_only && !res.hidden_ports.is_empty() {
         let unique_ports: Set<u16> = Set.new()
         for hp in res.hidden_ports {
             let _ = unique_ports.insert(hp.port)
         }
         let n = unique_ports.len()
         let noun = if n == 1u64 { "port has a hidden PID" } else { "ports have hidden PIDs" }
-        write_stderr_line("hint: $n listening $noun. Retry with sudo.")
+        std.sys.Stdio.eprintln("hint: $n listening $noun. Retry with sudo.")
     }
 
-    if opts.ports_only && opts.targets.is_empty() && res.hidden_ports.is_empty() && res.inaccessible_count > 0u32 {
-        write_stderr_line("hint: could not inspect all processes. Some listeners may be missing.")
+    if options.ports_only && options.targets.is_empty() && res.hidden_ports.is_empty()
+        && res.inaccessible_count > 0u32 {
+        std.sys.Stdio.eprintln("hint: could not inspect all processes. Some listeners may be missing.")
     }
     if res.processes.is_empty() {
         return true
     }
 
     let ports_w = ports_width_for_list(res)
-    if opts.view != .Flat {
+    if options.view != .Flat {
         let by_pid = index_procs_by_pid(res.processes)
         let children_map: Map<i32, Vec<i32>> = Map.new()
         for p in res.processes {
@@ -649,11 +639,11 @@ priv fn emit_list_human(res: ListResolution, opts: ListOpts, status: ReportStatu
                 std.Map.push_entry(mut children_map, p.ppid, p.pid)
             }
         }
-        let ctx = TreeRenderCtx {
+        let ctx = TreeRenderContext {
             by_pid: by_pid,
             children_map: children_map,
-            full: opts.full,
-            show_roles: opts.view == .Ancestors,
+            full: options.full,
+            show_roles: options.view == .Ancestors,
             ports_w: ports_w,
         }
         let out = std.text.with_capacity(512u64)
@@ -663,7 +653,7 @@ priv fn emit_list_human(res: ListResolution, opts: ListOpts, status: ReportStatu
         let visited: Set<i32> = Set.new()
         for p in res.processes {
             if !ctx.by_pid.contains(p.ppid) || p.ppid == p.pid {
-                render_tree_node(p.pid, "", true, true, res, ctx, mut visited, mut out)
+                render_tree_node(p.pid, "", .Root, res, ctx, mut visited, mut out)
             }
         }
         for p in res.processes {
@@ -680,7 +670,7 @@ priv fn emit_list_human(res: ListResolution, opts: ListOpts, status: ReportStatu
                 }
                 seed_pid = parent
             }
-            render_tree_node(seed_pid, "", true, true, res, ctx, mut visited, mut out)
+            render_tree_node(seed_pid, "", .Root, res, ctx, mut visited, mut out)
         }
         return write_stdout(out)
     }
@@ -690,7 +680,7 @@ priv fn emit_list_human(res: ListResolution, opts: ListOpts, status: ReportStatu
     out.push("$flat_h | CMD\n")
     for p in res.processes {
         let cols = format_proc_columns(p, format_proc_ports(p.pid, res.ports_by_pid), true, ports_w)
-        let cmd_str = format_cmd(p, opts.full)
+        let cmd_str = format_cmd(p, options.full)
         out.push("$cols | $cmd_str\n")
     }
     write_stdout(out)
@@ -698,23 +688,23 @@ priv fn emit_list_human(res: ListResolution, opts: ListOpts, status: ReportStatu
 
 pub fn emit_list_report(
     move res: ListResolution,
-    opts: ListOpts,
+    options: ListOptions,
     status: ReportStatus,
 ) -> bool needs { Platform, std.sys.Stdio } {
-    if opts.json {
+    if options.json {
         write_stdout_line(std.json.encode(build_list_report(move res, status)))
     } else {
-        emit_list_human(res, opts, status)
+        emit_list_human(res, options, status)
     }
 }
 
 pub fn emit_list_interrupted(
     move res: ListResolution,
-    opts: ListOpts,
+    options: ListOptions,
 ) needs { std.sys.Stdio } {
-    if opts.json {
+    if options.json {
         let _ = write_stdout_line(std.json.encode(build_list_report(move res, .Interrupted)))
     } else {
-        write_stderr_line("garrote: interrupted")
+        std.sys.Stdio.eprintln("garrote: interrupted")
     }
 }

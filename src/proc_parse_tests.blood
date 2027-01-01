@@ -1,14 +1,5 @@
 namespace garrote
 
-priv fn find_proc(procs: Vec<ProcessInfo>, pid: i32) -> Option<ProcessInfo> {
-    for p in procs {
-        if p.pid == pid {
-            return .Some(p.clone())
-        }
-    }
-    .None
-}
-
 test "linux_snapshot parses weird comms, states, cmdlines, effective uid, rss, sigign, and kernel thread rules" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/proc")?
@@ -57,7 +48,7 @@ test "linux_snapshot parses weird comms, states, cmdlines, effective uid, rss, s
         assert snap.ports.is_none()
         assert snap.procs.len() == 4u64
 
-        if find_proc(snap.procs, 4210) is .Some(p1) {
+        if snap.procs.find({ p => p.pid == 4210 }) is .Some(p1) {
             assert p1.name == "Web Content"
             assert p1.state == .Alive
             assert p1.ppid == 1020
@@ -70,7 +61,7 @@ test "linux_snapshot parses weird comms, states, cmdlines, effective uid, rss, s
             assert false
         }
 
-        if find_proc(snap.procs, 777) is .Some(p2) {
+        if snap.procs.find({ p => p.pid == 777 }) is .Some(p2) {
             assert p2.name == "foo)bar"
             assert p2.state == .Zombie
             assert p2.ppid == 55
@@ -80,7 +71,7 @@ test "linux_snapshot parses weird comms, states, cmdlines, effective uid, rss, s
             assert false
         }
 
-        if find_proc(snap.procs, 99) is .Some(p3) {
+        if snap.procs.find({ p => p.pid == 99 }) is .Some(p3) {
             assert p3.name == "демон 🚀"
             assert p3.state == .Stopped
             assert p3.start_token == 112233u64
@@ -88,7 +79,7 @@ test "linux_snapshot parses weird comms, states, cmdlines, effective uid, rss, s
             assert false
         }
 
-        if find_proc(snap.procs, 888) is .Some(p4) {
+        if snap.procs.find({ p => p.pid == 888 }) is .Some(p4) {
             assert p4.state == .Alive
             assert p4.start_token == 667788u64
         } else {
@@ -136,8 +127,8 @@ test "linux_snapshot and linux_ports_for_pids resolve tcp/tcp6 LISTEN sockets, d
         std.sys.Fs.write("/proc/420/cmdline", b"node\x00server.js\x00")?
         std.sys.Fs.write("/proc/421/cmdline", b"node\x00worker.js\x00")?
         let snap = linux_snapshot(.PortOwnerDetails, ExtraPorts {})
-        assert find_proc(snap.procs, 420) is .Some(server) && server.cmdline == "node server.js"
-        assert find_proc(snap.procs, 421) is .Some(worker) && worker.cmdline == "node worker.js"
+        assert snap.procs.find({ p => p.pid == 420 }) is .Some(server) && server.cmdline == "node server.js"
+        assert snap.procs.find({ p => p.pid == 421 }) is .Some(worker) && worker.cmdline == "node worker.js"
         let .Some(ports) = snap.ports else {
             assert false
             return
@@ -220,14 +211,14 @@ test "linux_snapshot parses udp/udp6 07/01 and TCP 01/08 opt-in, excludes peers 
         std.sys.Fs.write("/proc/420/cmdline", b"srv\x00--serve\x00")?
         std.sys.Fs.write("/proc/421/cmdline", b"peer\x00--connect\x00")?
         let def_snap = linux_snapshot(.WithPorts, ExtraPorts {})
-        assert find_proc(def_snap.procs, 421) is .Some(peer) && peer.cmdline == "peer --connect"
+        assert def_snap.procs.find({ p => p.pid == 421 }) is .Some(peer) && peer.cmdline == "peer --connect"
         assert !def_snap.failed
         assert def_snap.ports == .Some([PortBinding { pid: 0, owner_uid: 0u32, kind: .Listen, local_port: 3000u16 }])
 
         let q = ExtraPorts { udp: [5353u16, 5354u16, 3000u16], connected: [3000u16, 3001u16] }
         let ext_snap = linux_snapshot(.PortOwnerDetails, q)
-        assert find_proc(ext_snap.procs, 420) is .Some(srv) && srv.cmdline == "srv --serve"
-        assert find_proc(ext_snap.procs, 421) is .Some(peer)
+        assert ext_snap.procs.find({ p => p.pid == 420 }) is .Some(srv) && srv.cmdline == "srv --serve"
+        assert ext_snap.procs.find({ p => p.pid == 421 }) is .Some(peer)
             && peer.cmdline.is_empty() && peer.name == "peer" && peer.start_token == 55501u64
         let .Some(ext_ports) = ext_snap.ports else {
             assert false
@@ -349,12 +340,12 @@ test "linux_snapshot discards a deferred command line when the owner PID changes
         )?
 
         let original = linux_snapshot(.PortOwnerDetails, ExtraPorts {})
-        assert find_proc(original.procs, 420) is .Some(owner) && owner.cmdline == "node server.js"
+        assert original.procs.find({ p => p.pid == 420 }) is .Some(owner) && owner.cmdline == "node server.js"
 
         provide { ReuseOwnerPid } {
             let snap = linux_snapshot(.PortOwnerDetails, ExtraPorts {})
             assert !snap.failed && snap.inaccessible_count == 0u32
-            assert find_proc(snap.procs, 420) is .Some(p)
+            assert snap.procs.find({ p => p.pid == 420 }) is .Some(p)
                 && p.start_token == 55500u64 && p.name == "node" && p.cmdline.is_empty()
         }
     }

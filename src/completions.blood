@@ -35,7 +35,7 @@ priv fn completion_script(shell: cli.Shell) -> str {
     let value_flag = "^(--signal|--timeout|--completions|-[$cluster]*s)$"
     let end_flag = "^(--|--help|--help-all|--version|--completions=.*|-[$cluster]*[hV].*)$"
     if shell is .Fish {
-        return fish_completions(common, shorts, value_flag, end_flag)
+        return fish_completions(value_flag, end_flag)
     }
 
     let (begin, finish) = if shell is .Bash {
@@ -138,7 +138,9 @@ priv fn completion_script(shell: cli.Shell) -> str {
         """
 }
 
-priv fn fish_completions(shared: str, shorts: str, value_flag: str, end_flag: str) -> str {
+priv fn fish_completions(value_flag: str, end_flag: str) -> str {
+    let shared = std.text.join(flag_words(shared_flags()), " ")
+    let shorts = short_flags(shared_flags())
     let out = """
         function __garrote_mode
             set -l words (commandline -opc)

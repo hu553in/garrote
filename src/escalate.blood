@@ -72,7 +72,7 @@ priv fn new_tracked(move target: KillTarget, move state: TrackedState) -> Tracke
 }
 
 priv fn TrackedProc.is_active(t: TrackedProc) -> bool {
-    !(t.state is .Done { .. } | .Dropped)
+    !(t.state is .Done | .Dropped)
 }
 
 priv fn TrackedProc.is_due(t: TrackedProc, wave: BleedWave) -> bool {
@@ -136,11 +136,7 @@ priv fn to_result_json(move t: TrackedProc, start_ms: u64) -> Option<KillResultJ
     } else {
         0u64
     }
-    let final_signal: Option<str> = if !t.stages.is_empty() {
-        .Some(t.stages[t.stages.len() - 1u64].clone())
-    } else {
-        .None
-    }
+    let final_signal: Option<str> = std.slice.last(t.stages).cloned()
     .Some(KillResultJson {
         pid: t.proc.pid,
         ppid: t.proc.ppid,
@@ -294,7 +290,7 @@ priv fn revalidate_wave_targets(
         }
         return SubtreeGuard.disabled()
     }
-    let ctx = GuardrailCtx.from_procs(snap.procs)
+    let ctx = GuardrailContext.from_procs(snap.procs)
     let snap_by_pid = index_procs_by_pid(snap.procs)
 
     let known_pids: Set<i32> = Set.new()
