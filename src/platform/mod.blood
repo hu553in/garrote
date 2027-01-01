@@ -237,7 +237,7 @@ pub layer Platform.Live: Platform needs {
     fn snapshot(mode: SnapshotMode, extra_ports: ExtraPorts) -> Snapshot {
         let snap = match std.os.target() {
             .MacOs => macos_snapshot(mode, extra_ports),
-            .Linux => linux_snapshot(mode.includes_ports(), extra_ports),
+            .Linux => linux_snapshot(mode, extra_ports),
             _ => Snapshot.empty(),
         }
         let pid = std.os.current_pid().to_i32()

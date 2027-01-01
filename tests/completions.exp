@@ -39,6 +39,8 @@ foreach {command setup} {
         {li} {list}
         {--json li} {--json list}
         {list --po} {list --ports}
+        {list --anc} {list --ancestors}
+        {:3000 --anc} {:3000 --anc}
         {'list' --po} {list --ports}
         {"list" --dr} {list --dr}
         {:3000 li} {:3000 li}

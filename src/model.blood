@@ -305,10 +305,17 @@ pub struct KillOpts {
     pub targets: Vec<TargetSpec>
 }
 
+@derive(Copy, std.Eq, std.Show)
+pub enum ListView {
+    Flat,
+    Tree,
+    Ancestors,
+}
+
 @derive(std.Eq, std.Show)
 pub struct ListOpts {
     pub ports_only: bool
-    pub tree: bool
+    pub view: ListView
     pub full: bool
     pub json: bool
     pub extra_ports: ExtraPorts = ExtraPorts {}

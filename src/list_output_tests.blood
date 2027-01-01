@@ -259,6 +259,64 @@ test "list output: empty --ports, table pipe alignment, --tree subtree and cycli
     }
 }
 
+test "list --ancestors filters matches before adding shared parents and stops at a missing parent" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState {}
+        st.procs = [
+            mk_proc(701, 700, "start", "npm run dev"),
+            mk_proc(702, 701, "node", "node watcher.js"),
+            mk_proc(703, 702, "node", "node server.js"),
+            mk_proc(704, 702, "node", "node api.js"),
+            mk_proc(705, 703, "node", "node helper.js"),
+        ]
+        st.ports = [
+            PortBinding { pid: 703, owner_uid: 501u32, local_port: 3000u16 },
+            PortBinding { pid: 704, owner_uid: 501u32, local_port: 8080u16 },
+        ]
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["list", "--ancestors", "--ports", "node", ":3000"]) == EXIT_OK
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        let lines = out.trim_end().split("\n")
+        assert lines.len() == 5u64
+        assert lines[0u64].ends_with("| ROLE   | CMD")
+        assert lines[1u64].ends_with("| parent | npm run dev")
+        assert lines[2u64].ends_with("| parent | └─ node watcher.js")
+        assert lines[3u64].ends_with("| match  |    ├─ node server.js")
+        assert lines[4u64].ends_with("| match  |    └─ node api.js")
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["list", "--ports", "--ancestors"]) == EXIT_OK
+        assert std.sys.Stdio.Capture.stdout_text()? == out
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["list", "--ancestors", "pid:702", "pid:703"]) == EXIT_OK
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("| match  | └─ node watcher.js\n")
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["list", "--ancestors", "--ports", "pid:702"]) == EXIT_NOT_FOUND
+        assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+    }
+}
+
+test "list --ancestors keeps a directly matched parent and breaks a cycle" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState {}
+        st.procs = [
+            mk_proc(801, 802, "watcher", "watcher"),
+            mk_proc(802, 801, "other", "other"),
+            mk_proc(803, 801, "worker", "worker"),
+        ]
+        FakePlatformControl.set_state(move st)
+        assert run_cli(["list", "--ancestors", "pid:803", "pid:801"]) == EXIT_OK
+        let lines = std.sys.Stdio.Capture.stdout_text()?.trim_end().split("\n")
+        assert lines.len() == 4u64
+        assert lines[1u64].ends_with("| match  | watcher")
+        assert lines[2u64].ends_with("| parent | ├─ other")
+        assert lines[3u64].ends_with("| match  | └─ worker")
+    }
+}
+
 test "output: human text sanitizes control chars while JSON keeps raw cmdline" {
     let hazards = "\u{2028}\u{2029}\u{061c}\u{202e}\u{2066}"
     let controls = "evil\n2 | 9999 | spoof\r\u{1b}[31mred\u{7f}\u{9b}2J\t$hazards"

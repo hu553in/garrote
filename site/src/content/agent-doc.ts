@@ -25,6 +25,7 @@ Quick commands:
 - Inspect a local UDP port: \`garrote list udp:9000\`
 - Include local TCP ESTABLISHED and CLOSE_WAIT sockets: \`garrote --include-connected :3000\`
 - Inspect listening ports as JSON: \`garrote list --ports --json\`
+- Trace a listener to its parent processes: \`garrote list --ancestors :3000\`
 - Preview kill plan without sending signals: \`garrote --dry-run --json :3000\`
 - Preview a listener and its descendants: \`garrote --tree --dry-run :3000\`
 - Send a reload signal to a PID without waiting: \`garrote -s HUP pid:12345\`
@@ -153,11 +154,14 @@ The following flag combinations exit \`2\`.
 
 | Flag | Default | Behavior |
 | --- | --- | --- |
-| \`--ports\` | Off | Show only port owners. By default, \`list --ports\` shows TCP listeners. |
+| \`--ports\` | Off | Match only port owners. By default, \`list --ports\` shows TCP listeners. |
 | \`--include-connected\` | Off | Also match local TCP \`ESTABLISHED\` and \`CLOSE_WAIT\` sockets on targeted TCP ports. Accepted before or after \`list\`. |
 | \`-t\`, \`--tree\` | Off | Render the full process tree, or descendant subtrees under matched targets |
+| \`--ancestors\` | Off | Show direct matches and their visible parents. Requires a target or \`--ports\`. Conflicts with \`--tree\` and \`--json\`. |
 | \`-f\`, \`--full\` | Off | Match bare text filters against full \`cmdline\` and disable output truncation |
 | \`--json\` | Off | Emit JSON v1 \`list\` payload including \`hidden_ports\` and \`inaccessible_count\` |
+
+In \`--ancestors\` output, \`ROLE\` distinguishes direct matches (\`match\`) from context (\`parent\`). Shared parents appear once, even if they own no ports.
 
 ## How \`--bleed\` works
 

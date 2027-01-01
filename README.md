@@ -100,6 +100,7 @@ garrote --include-connected :3000      # also match local TCP ESTABLISHED and CL
 garrote node                           # kill 1 match, or prompt on >1 (exit 4 in non-TTY without --yes)
 garrote --tree :3000                   # stop the listeners and their descendants
 garrote list --ports                   # list processes listening on TCP ports
+garrote list --ancestors :3000         # show the processes that launched the listener
 garrote --dry-run --json :3000 :8080   # structured v1 JSON plan for scripts and coding agents
 garrote -s HUP pid:12345               # send SIGHUP to a PID (e.g. nginx master) and exit without waiting
 ```
@@ -119,6 +120,11 @@ garrote -s HUP pid:12345               # send SIGHUP to a PID (e.g. nginx master
 Port targets match the local end of a socket. Use `--include-connected` with an explicit TCP target
 to match `ESTABLISHED` and `CLOSE_WAIT` sockets too. This works for both listing and stopping
 processes. On its own, `garrote list --ports` shows TCP listeners.
+
+If a server keeps restarting, use `garrote list --ancestors :3000` to look for a watcher. The `ROLE`
+column distinguishes direct matches (`match`) from their visible ancestors (`parent`). Shared
+parents appear once. This list option requires a target or `--ports` and conflicts with `--tree` and
+`--json`. With `--ports`, parents can appear even if they own no ports.
 
 On macOS, a port can still be in use when Garrote cannot inspect its owner. On Linux, port lookups
 stay in Garrote's network namespace. If Docker maps host port `8080` to container port `3000`, run
@@ -163,6 +169,12 @@ its resources in [llms.txt](https://garrote.hu553in.dev/llms.txt).
 `lsof`, startup time, and binary size. These are local builds. [Results](bench/results.json) include
 the machine, tool versions, run counts, and timing statistics. To measure your own build, run
 `make bench` with `hyperfine` and `lsof` installed.
+
+On Linux, run `bun bench/ports.ts ./before ./after` to compare two Garrote builds on one TCP
+listener. It checks the owner and alternates the builds for 16 pairs per workload. It runs first
+under normal load, then with 64 extra sleeping processes, then with 128 unrelated TCP connections
+after the sleepers exit. JSON on stdout includes the binary hashes, host details, paired timings,
+medians, and ranges. This command leaves the published results unchanged.
 
 ## Why Blood?
 

@@ -2,6 +2,7 @@ namespace garrote
 
 pub struct ListResolution {
     pub processes: Vec<ProcessInfo>
+    pub direct_matches: Set<i32> = Set.new()
     pub ports_by_pid: Map<i32, Vec<Port>>
     pub unmatched: Vec<str>
     pub hidden_ports: Vec<HiddenPortJson>
@@ -937,6 +938,23 @@ priv fn collect_list_subtree_indices(
     queue
 }
 
+priv fn add_list_ancestors(procs: Vec<ProcessInfo>, mut selected: Vec<ProcessInfo>) -> Set<i32> {
+    let remaining = index_procs_by_pid(procs)
+    let matches: Set<i32> = Set.new()
+    for p in selected {
+        let _ = matches.insert(p.pid)
+        let _ = remaining.remove(p.pid)
+    }
+    let head = 0u64
+    while head < selected.len() {
+        if remaining.remove(selected[head].ppid) is .Some(idx) {
+            selected.push(procs[idx].clone())
+        }
+        head += 1u64
+    }
+    matches
+}
+
 priv fn sort_list_procs(mut procs: Vec<ProcessInfo>, ports_by_pid: Map<i32, Vec<Port>>) {
     procs.sort_by_key { p =>
         let rank = min_port_rank(p.pid, ports_by_pid)
@@ -946,10 +964,14 @@ priv fn sort_list_procs(mut procs: Vec<ProcessInfo>, ports_by_pid: Map<i32, Vec<
 
 pub fn resolve_list(opts: ListOpts) -> ListResolution needs { Platform } {
     let has_targets = !opts.targets.is_empty()
-    let Snapshot { procs, ports, inaccessible_count, failed } = Platform.snapshot(
-        snapshot_mode_for_query(opts.targets, opts.tree, opts.ports_only),
-        opts.extra_ports,
-    )
+    let tree = opts.view == .Tree
+    let ancestors = opts.view == .Ancestors
+    let mode: SnapshotMode = if ancestors && !has_targets {
+        .WithPorts
+    } else {
+        snapshot_mode_for_query(opts.targets, tree || ancestors, opts.ports_only)
+    }
+    let Snapshot { procs, ports, inaccessible_count, failed } = Platform.snapshot(mode, opts.extra_ports)
     if failed {
         return ListResolution {
             processes: [],
@@ -974,14 +996,18 @@ pub fn resolve_list(opts: ListOpts) -> ListResolution needs { Platform } {
                 push_hidden_port_dedup(mut hidden_ports, b.port(), b.owner_uid)
             }
         }
-        if opts.ports_only {
-            procs.retain { p => initial_ports_by_pid.contains(p.pid) }
+        if ancestors {
+            [p.clone() for p in procs if initial_ports_by_pid.contains(p.pid)]
+        } else {
+            if opts.ports_only {
+                procs.retain { p => initial_ports_by_pid.contains(p.pid) }
+            }
+            std.mem.take(mut procs)
         }
-        procs
     } else {
         let picked: Vec<ProcessInfo> = []
         let self_pid = Platform.self_pid()
-        let children_by_ppid: Map<i32, Vec<u64>> = if opts.tree { build_children_by_ppid(procs) } else { Map.new() }
+        let children_by_ppid: Map<i32, Vec<u64>> = if tree { build_children_by_ppid(procs) } else { Map.new() }
         let seen_keys: Set<ProcKey> = Set.new()
         for spec in opts.targets {
             let (idxs, saw_hidden) = match_target_indices(
@@ -997,7 +1023,7 @@ pub fn resolve_list(opts: ListOpts) -> ListResolution needs { Platform } {
                 }
                 continue
             }
-            let spec_idxs: Vec<u64> = if opts.tree {
+            let spec_idxs: Vec<u64> = if tree {
                 collect_list_subtree_indices(procs, children_by_ppid, idxs)
             } else {
                 idxs
@@ -1021,6 +1047,11 @@ pub fn resolve_list(opts: ListOpts) -> ListResolution needs { Platform } {
         picked
     }
 
+    let direct_matches: Set<i32> = if ancestors && !selected.is_empty() {
+        add_list_ancestors(procs, mut selected)
+    } else {
+        Set.new()
+    }
     let ports_by_pid = if has_snap_ports {
         initial_ports_by_pid
     } else if !Platform.is_interrupted() {
@@ -1033,6 +1064,7 @@ pub fn resolve_list(opts: ListOpts) -> ListResolution needs { Platform } {
 
     ListResolution {
         processes: selected,
+        direct_matches: direct_matches,
         ports_by_pid: ports_by_pid,
         unmatched: unmatched,
         hidden_ports: hidden_ports,

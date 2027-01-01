@@ -204,10 +204,12 @@ pub fn print_help() -> bool needs { std.sys.Stdio } {
         confirmation before signaling. Use --yes to confirm all.
 
         LIST FLAGS:
-          --ports               Only show port owners (TCP LISTEN by default)
+          --ports               Match only port owners (TCP LISTEN by default)
           --include-connected   Also match local TCP ESTABLISHED and CLOSE_WAIT
                                 Requires an explicit TCP port target
           -t, --tree            Render process tree (includes target descendants)
+          --ancestors           Trace matches back through their visible parents
+                                Needs a target or --ports. Excludes --tree and --json
           -f, --full            Match bare text against full cmdline, no truncation
           --json                Output JSON v$JSON_CONTRACT_VERSION
         """)
@@ -564,6 +566,7 @@ priv struct TreeRenderCtx {
     by_pid: Map<i32, u64>
     children_map: Map<i32, Vec<i32>>
     full: bool
+    show_roles: bool
     ports_w: u64
 }
 
@@ -591,7 +594,14 @@ priv fn render_tree_node(
         "├─ "
     }
     let cmd_str = format_cmd(p, ctx.full)
-    out.push("$cols | $prefix$branch$cmd_str\n")
+    let role = if !ctx.show_roles {
+        ""
+    } else if res.direct_matches.contains(pid) {
+        "match  | "
+    } else {
+        "parent | "
+    }
+    out.push("$cols | $role$prefix$branch$cmd_str\n")
 
     let child_prefix = if is_root {
         ""
@@ -631,7 +641,7 @@ priv fn emit_list_human(res: ListResolution, opts: ListOpts, status: ReportStatu
     }
 
     let ports_w = ports_width_for_list(res)
-    if opts.tree {
+    if opts.view != .Flat {
         let by_pid = index_procs_by_pid(res.processes)
         let children_map: Map<i32, Vec<i32>> = Map.new()
         for p in res.processes {
@@ -643,11 +653,13 @@ priv fn emit_list_human(res: ListResolution, opts: ListOpts, status: ReportStatu
             by_pid: by_pid,
             children_map: children_map,
             full: opts.full,
+            show_roles: opts.view == .Ancestors,
             ports_w: ports_w,
         }
         let out = std.text.with_capacity(512u64)
         let tree_h = format_proc_header(false, ports_w)
-        out.push("$tree_h | CMD\n")
+        let role_h = if ctx.show_roles { "ROLE   | " } else { "" }
+        out.push("$tree_h | ${role_h}CMD\n")
         let visited: Set<i32> = Set.new()
         for p in res.processes {
             if !ctx.by_pid.contains(p.ppid) || p.ppid == p.pid {

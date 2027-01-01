@@ -93,6 +93,29 @@ test "cli list disambiguation and double-dash escape" {
     assert c7 is .Kill(KillOpts { policy: .Force, yes: true, .. })
 }
 
+test "cli --ancestors requires filtered human list output and respects --" {
+    assert_cli_err(["list", "--ancestors"])
+    assert_cli_err(["list", "--ancestors", "--tree", ":3000"])
+    assert_cli_err(["-t", "list", "--ancestors", "--ports"])
+    assert_cli_err(["--ancestors", ":3000"])
+    assert_cli_err(["-s", "TERM", ":3000", "--ancestors"])
+    assert_cli_err(["list", "--ancestors", ":3000", "--json"])
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        assert run_cli(["--json", "list", "--ancestors", "--ports"]) == EXIT_INVALID_ARGS
+        let err = std.json.decode<ErrorReportJson>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert err.version == JSON_CONTRACT_VERSION
+        assert err.status == "invalid_args"
+        assert err.error.contains("--ancestors")
+    }
+
+    if parse_args(["--", "--ancestors"])? is .Kill(opts) {
+        assert opts.targets[0u64].target == .Name("--ancestors")
+    } else {
+        assert false
+    }
+}
+
 test "cli targets explicit and short forms" {
     let cmd = parse_args([
         ":3000",

@@ -664,6 +664,35 @@ describe('garrote live E2E', () => {
     }
   });
 
+  test('list --ancestors shows the watcher and only its matching worker', async () => {
+    const portFile = path.join(tmpdir, 'worker.port');
+    const worker = spawnListenFixture(portFile);
+    const sibling = await spawnReadyHelper('--sleep-ready', 'sibling.ready');
+    const port = await waitFile(portFile);
+
+    for (const target of [`:${port}`, `pid:${worker.pid}`]) {
+      const result = runGarrote('list', '--ancestors', '--full', target);
+      expect(result.exitCode).toBe(EXIT_OK);
+      const rows = result.stdout
+        .trimEnd()
+        .split('\n')
+        .slice(1)
+        .map(line => {
+          const cells = line.split('|');
+          return {
+            pid: Number(cells[0]),
+            role: cells[4]?.trim(),
+            command: cells.slice(5).join('|'),
+          };
+        });
+      expect(rows.map(row => row.pid)).not.toContain(sibling.pid);
+      expect(rows.filter(row => row.role === 'match').map(row => row.pid)).toEqual([worker.pid]);
+      expect(rows.at(-2)).toMatchObject({ pid: process.pid, role: 'parent' });
+      expect(rows.at(-2)?.command).toContain('e2e.ts');
+      expect(rows.at(-1)?.command).toContain(portFile);
+    }
+  });
+
   test('port lookup and dry run identify the listener, stopping it releases both address families', async () => {
     const portFile = path.join(tmpdir, 'port.txt');
     const proc = spawnListenFixture(portFile);

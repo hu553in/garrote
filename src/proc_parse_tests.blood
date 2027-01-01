@@ -52,7 +52,7 @@ test "linux_snapshot parses weird comms, states, cmdlines, effective uid, rss, s
         std.sys.write_text("/proc/3/stat", "3 (kworker/0:1) S 2 0 0 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 2 0 0")?
         std.sys.write_text("/proc/3/status", "Name:\tkworker/0:1\nUid:\t0\t0\t0\t0\n")?
 
-        let snap = linux_snapshot(false, ExtraPorts {})
+        let snap = linux_snapshot(.Processes, ExtraPorts {})
         assert !snap.failed
         assert snap.ports.is_none()
         assert snap.procs.len() == 4u64
@@ -133,7 +133,11 @@ test "linux_snapshot and linux_ports_for_pids resolve tcp/tcp6 LISTEN sockets, d
         std.sys.Fs.symlink("socket:[48153]", "/proc/888/task/890/fd/6")?
         std.sys.Fs.symlink("socket:[48152]", "/proc/888/task/889/fd/6")?
 
-        let snap = linux_snapshot(true, ExtraPorts {})
+        std.sys.Fs.write("/proc/420/cmdline", b"node\x00server.js\x00")?
+        std.sys.Fs.write("/proc/421/cmdline", b"node\x00worker.js\x00")?
+        let snap = linux_snapshot(.PortOwnerDetails, ExtraPorts {})
+        assert find_proc(snap.procs, 420) is .Some(server) && server.cmdline == "node server.js"
+        assert find_proc(snap.procs, 421) is .Some(worker) && worker.cmdline == "node worker.js"
         let .Some(ports) = snap.ports else {
             assert false
             return
@@ -213,12 +217,18 @@ test "linux_snapshot parses udp/udp6 07/01 and TCP 01/08 opt-in, excludes peers 
             """,
         )?
 
-        let def_snap = linux_snapshot(true, ExtraPorts {})
+        std.sys.Fs.write("/proc/420/cmdline", b"srv\x00--serve\x00")?
+        std.sys.Fs.write("/proc/421/cmdline", b"peer\x00--connect\x00")?
+        let def_snap = linux_snapshot(.WithPorts, ExtraPorts {})
+        assert find_proc(def_snap.procs, 421) is .Some(peer) && peer.cmdline == "peer --connect"
         assert !def_snap.failed
         assert def_snap.ports == .Some([PortBinding { pid: 0, owner_uid: 0u32, kind: .Listen, local_port: 3000u16 }])
 
         let q = ExtraPorts { udp: [5353u16, 5354u16, 3000u16], connected: [3000u16, 3001u16] }
-        let ext_snap = linux_snapshot(true, q)
+        let ext_snap = linux_snapshot(.PortOwnerDetails, q)
+        assert find_proc(ext_snap.procs, 420) is .Some(srv) && srv.cmdline == "srv --serve"
+        assert find_proc(ext_snap.procs, 421) is .Some(peer)
+            && peer.cmdline.is_empty() && peer.name == "peer" && peer.start_token == 55501u64
         let .Some(ext_ports) = ext_snap.ports else {
             assert false
             return
@@ -239,19 +249,19 @@ test "linux_snapshot parses udp/udp6 07/01 and TCP 01/08 opt-in, excludes peers 
             """,
         )?
         provide { ProcReadFailure("/proc/net/udp", std.os.EACCES) } {
-            assert linux_snapshot(true, ExtraPorts { udp: [5353u16] }).failed
-            assert !linux_snapshot(true, ExtraPorts {}).failed
+            assert linux_snapshot(.WithPorts, ExtraPorts { udp: [5353u16] }).failed
+            assert !linux_snapshot(.WithPorts, ExtraPorts {}).failed
         }
 
         std.sys.Fs.remove("/proc/net/udp")?
-        let v6 = linux_snapshot(true, ExtraPorts { udp: [5353u16] })
+        let v6 = linux_snapshot(.WithPorts, ExtraPorts { udp: [5353u16] })
         assert !v6.failed
         let v6_ports = v6.ports ?? []
         assert v6_ports.contains(PortBinding { pid: 420, owner_uid: 1000u32, kind: .Datagram, local_port: 5353u16 })
 
         std.sys.Fs.remove("/proc/net/udp6")?
-        assert linux_snapshot(true, ExtraPorts { udp: [5353u16] }).failed
-        assert !linux_snapshot(true, ExtraPorts {}).failed
+        assert linux_snapshot(.WithPorts, ExtraPorts { udp: [5353u16] }).failed
+        assert !linux_snapshot(.WithPorts, ExtraPorts {}).failed
     }
 }
 
@@ -283,18 +293,19 @@ test "linux_get_start_token handles alive, zombie, hidepid=2 live ENOENT, and ex
 
 test "linux_snapshot fails cleanly on missing /proc, missing or mismatched /proc/self, and hidden /proc/net" {
     provide { std.sys.MemFs } {
-        assert linux_snapshot(false, ExtraPorts {}).failed
+        assert linux_snapshot(.Processes, ExtraPorts {}).failed
 
         std.sys.Fs.make_dir_all("/proc")?
-        assert linux_snapshot(false, ExtraPorts {}).failed
+        assert linux_snapshot(.Processes, ExtraPorts {}).failed
 
         std.sys.Fs.symlink("${std.os.current_pid()}", "/proc/self")?
-        assert !linux_snapshot(false, ExtraPorts {}).failed
-        assert linux_snapshot(true, ExtraPorts {}).failed
+        assert !linux_snapshot(.Processes, ExtraPorts {}).failed
+        assert linux_snapshot(.WithPorts, ExtraPorts {}).failed
+        assert linux_snapshot(.PortOwnerDetails, ExtraPorts {}).failed
 
         std.sys.Fs.remove("/proc/self")?
         std.sys.Fs.symlink("99999999", "/proc/self")?
-        assert linux_snapshot(false, ExtraPorts {}).failed
+        assert linux_snapshot(.Processes, ExtraPorts {}).failed
     }
 }
 
@@ -302,13 +313,49 @@ test "linux_snapshot counts EPERM and EACCES but skips vanished processes" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/proc/420")?
         std.sys.Fs.symlink("${std.os.current_pid()}", "/proc/self")?
-        let missing = linux_snapshot(false, ExtraPorts {})
+        let missing = linux_snapshot(.Processes, ExtraPorts {})
         assert !missing.failed && missing.inaccessible_count == 0u32
 
         for code in [std.os.EACCES, std.os.EPERM] {
             provide { ProcReadFailure("/proc/420/stat", code) } {
-                assert linux_snapshot(false, ExtraPorts {}).inaccessible_count == 1u32
+                assert linux_snapshot(.Processes, ExtraPorts {}).inaccessible_count == 1u32
             }
+        }
+    }
+}
+
+priv layer ReuseOwnerPid: std.sys.Fs needs { std.sys.Fs } {
+    fn read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } {
+        std.sys.Fs.read_into(path, mut into)?
+        if path == "/proc/420/cmdline" {
+            std.sys.write_text("/proc/420/stat", "420 (other) S 1 420 420 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99999 0 0")?
+        }
+    }
+    ..
+}
+
+test "linux_snapshot discards a deferred command line when the owner PID changes hands" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/proc/420/fd")?
+        std.sys.Fs.make_dir_all("/proc/net")?
+        std.sys.Fs.symlink("${std.os.current_pid()}", "/proc/self")?
+        std.sys.write_text("/proc/420/stat", "420 (node) S 1 420 420 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 55500 0 0")?
+        std.sys.write_text("/proc/420/status", "VmSize:\t65536 kB\n")?
+        std.sys.write_text("/proc/420/cmdline", "node server.js")?
+        std.sys.Fs.symlink("socket:[51234]", "/proc/420/fd/3")?
+        std.sys.write_text(
+            "/proc/net/tcp",
+            "  sl  local_address rem_address st tx rx tr tm retrnsmt uid timeout inode\n   0: 0100007F:0BB8 00000000:0000 0A 0:0 0:0 0 1000 0 51234\n",
+        )?
+
+        let original = linux_snapshot(.PortOwnerDetails, ExtraPorts {})
+        assert find_proc(original.procs, 420) is .Some(owner) && owner.cmdline == "node server.js"
+
+        provide { ReuseOwnerPid } {
+            let snap = linux_snapshot(.PortOwnerDetails, ExtraPorts {})
+            assert !snap.failed && snap.inaccessible_count == 0u32
+            assert find_proc(snap.procs, 420) is .Some(p)
+                && p.start_token == 55500u64 && p.name == "node" && p.cmdline.is_empty()
         }
     }
 }

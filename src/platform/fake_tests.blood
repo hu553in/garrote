@@ -239,6 +239,13 @@ pub layer Platform.Fake: Platform, FakePlatformControl {
                 .None
             }
             let visible_procs = [p.clone() for p in st.procs if !st.hidden_in_snapshot.contains(p.pid)]
+            if mode is .PortOwnerDetails && ports is .Some(accepted) {
+                for p in mut visible_procs {
+                    if !accepted.any({ b => b.pid == p.pid }) {
+                        p.cmdline = ""
+                    }
+                }
+            }
             Snapshot {
                 procs: visible_procs,
                 ports: ports,

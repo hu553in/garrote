@@ -47,7 +47,7 @@ priv fn kill_flags() -> Vec<CliFlag> {
 }
 
 priv fn list_flags() -> Vec<CliFlag> {
-    [CliFlag { long: "ports" }]
+    [CliFlag { long: "ports" }, CliFlag { long: "ancestors" }]
 }
 
 priv fn add_flags(mut spec: cli.Spec, cmd: cli.CmdId, move flags: Vec<CliFlag>) {
@@ -355,9 +355,25 @@ pub fn parse_args(args: Vec<str>) -> Command fails { CliError } {
             let ports_only = has_flag(m, cfg.list_cmd, "ports")
             let targets = parse_targets(cli.texts(m, cfg.list_cmd, "targets"), full)?
             let extra_ports = build_extra_ports(targets, include_connected)?
+            let view: ListView = if has_flag(m, cfg.list_cmd, "ancestors") {
+                if tree {
+                    fail parse_fail("--ancestors cannot be combined with --tree")
+                }
+                if json {
+                    fail parse_fail("--ancestors cannot be combined with --json")
+                }
+                if targets.is_empty() && !ports_only {
+                    fail parse_fail("--ancestors requires a target or --ports")
+                }
+                .Ancestors
+            } else if tree {
+                .Tree
+            } else {
+                .Flat
+            }
             return .List(ListOpts {
                 ports_only: ports_only,
-                tree: tree,
+                view: view,
                 full: full,
                 json: json,
                 extra_ports: extra_ports,
