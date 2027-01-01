@@ -224,7 +224,7 @@ priv fn apply_signal_to_tracked(
             false
         },
         .Failed(code) => {
-            finish_tracked_error(mut t, now_ms, .SignalFailed, "pid ${t.proc.pid}: kill failed with errno $code")
+            finish_tracked_error(mut t, now_ms, .SignalFailed, "pid ${t.proc.pid}: signal failed with errno $code")
             false
         },
     }

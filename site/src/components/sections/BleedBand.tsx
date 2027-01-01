@@ -391,7 +391,7 @@ export function BleedBand() {
             viewBox={`${VIEWBOX_X} 0 ${VIEWBOX_W} 252`}
             // eslint-disable-next-line jsx-a11y/prefer-tag-over-role -- inline SVG diagram requires role="img" for screen readers
             role='img'
-            aria-label='Garrote --bleed escalation diagram: T1 SIGINT (1500ms, exit 0 if process exits, skipped when SIGINT is ignored so SIGTERM starts at 0ms and SIGKILL at 2500ms), T2 SIGTERM (2500ms with --tree rescan, exit 0), SIGKILL parent-first (up to 1s wait, exit 3 if still alive), guarded by start_token before every kill(2). Ctrl-C exits 130.'
+            aria-label='Garrote --bleed escalation diagram: T1 SIGINT (1500ms, exit 0 if process exits, skipped when SIGINT is ignored so SIGTERM starts at 0ms and SIGKILL at 2500ms), T2 SIGTERM (2500ms with --tree rescan, exit 0), SIGKILL parent-first (up to 1s wait, exit 3 if still alive), guarded by start_token before every signal. Ctrl-C exits 130.'
           >
             <g aria-hidden='true'>
               <g className='fill-ink-3' fontSize='11'>

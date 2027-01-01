@@ -230,6 +230,11 @@ function waitZombieState(pid: number, timeoutMs = 3000): Promise<boolean> {
   }, timeoutMs);
 }
 
+function isStopped(pid: number): boolean {
+  const res = runCommandSync(['ps', '-o', 'state=', '-p', String(pid)]);
+  return res.exitCode === 0 && res.stdout.trim().startsWith('T');
+}
+
 function spawnHelper(
   args: string[],
   options?: {
@@ -614,6 +619,65 @@ describe('garrote live E2E', () => {
     });
     expect(await waitFile(got)).toBe('GOT_USR1');
     await expectStillRunning(proc);
+  });
+
+  test('-s STOP and CONT resolve native numbers, pause and resume a child, and bleed never injects SIGCONT', async () => {
+    const proc = await spawnReadyHelper('--coop', 'stop-cont.ready');
+    const pidArg = `pid:${proc.pid}`;
+
+    for (const [shortName, canonical, nativeNum] of [
+      ['STOP', 'SIGSTOP', os.constants.signals.SIGSTOP],
+      ['CONT', 'SIGCONT', os.constants.signals.SIGCONT],
+      ['TSTP', 'SIGTSTP', os.constants.signals.SIGTSTP],
+    ] as const) {
+      const byName = runGarrote('--dry-run', '-s', shortName.toLowerCase(), pidArg);
+      expect(byName.exitCode).toBe(EXIT_OK);
+      expect(byName.stdout).toContain(`would send ${canonical} to pid ${proc.pid}`);
+
+      const byNum = runGarrote('--dry-run', '-s', String(nativeNum), pidArg);
+      expect(byNum.exitCode).toBe(EXIT_OK);
+      expect(byNum.stdout).toContain(`would send ${canonical} to pid ${proc.pid}`);
+    }
+    expect(isStopped(proc.pid)).toBe(false);
+    await expectStillRunning(proc);
+
+    const stopRes = runGarrote('-s', 'STOP', '--json', pidArg);
+    expect(stopRes.exitCode).toBe(EXIT_OK);
+    expect(parseKillReport(stopRes.stdout).results[0]).toMatchObject({
+      pid: proc.pid,
+      outcome: 'signal_sent',
+      final_signal: 'SIGSTOP',
+      stages: ['SIGSTOP'],
+    });
+    expect(await waitUntil(() => isStopped(proc.pid), 2000, 20)).toBe(true);
+
+    expect(runGarrote('--dry-run', '-s', 'CONT', pidArg).exitCode).toBe(EXIT_OK);
+    expect(isStopped(proc.pid)).toBe(true);
+
+    const contRes = runGarrote('-s', 'CONT', '--json', pidArg);
+    expect(contRes.exitCode).toBe(EXIT_OK);
+    expect(parseKillReport(contRes.stdout).results[0]).toMatchObject({
+      pid: proc.pid,
+      outcome: 'signal_sent',
+      final_signal: 'SIGCONT',
+      stages: ['SIGCONT'],
+    });
+    expect(await waitUntil(() => isAlive(proc.pid) && !isStopped(proc.pid), 2000, 20)).toBe(true);
+
+    const reStop = runGarrote('-s', 'sigstop', '--json', pidArg);
+    expect(reStop.exitCode).toBe(EXIT_OK);
+    expect(await waitUntil(() => isStopped(proc.pid), 2000, 20)).toBe(true);
+
+    const bleedRes = runGarrote('--timeout', '150ms', '--json', pidArg);
+    expect(bleedRes.exitCode).toBe(EXIT_OK);
+    expect(parseKillReport(bleedRes.stdout).results[0]).toMatchObject({
+      pid: proc.pid,
+      outcome: 'killed',
+      final_signal: 'SIGKILL',
+      stages: ['SIGINT', 'SIGTERM', 'SIGKILL'],
+    });
+    await waitExit(proc);
+    expect(proc.signalCode).toBe('SIGKILL');
   });
 
   test('forking parent without --tree kills only parent', async () => {

@@ -13,6 +13,9 @@ pub service Platform {
     fn snapshot(mode: SnapshotMode, extra_ports: ExtraPorts) -> Snapshot;
     fn ports_for_pids(pids: [i32], extra_ports: ExtraPorts) -> Vec<PortBinding>;
     fn get_start_token(pid: i32) -> StartTokenLookup;
+    fn open_pidfd(pid: i32) -> Result<std.os.Fd, PidfdError>;
+    fn send_pidfd_signal(fd: std.os.BorrowedFd, sig: i32) -> SignalOutcome;
+    fn close_pidfd(move fd: std.os.Fd);
     fn send_signal(pid: i32, sig: i32) -> SignalOutcome;
     fn sleep_ms(ms: u64) -> bool;
     fn is_interrupted() -> bool;
@@ -20,6 +23,16 @@ pub service Platform {
     fn now_ms() -> u64;
     fn self_pid() -> i32;
     fn target_os() -> std.os.Os;
+}
+
+pub fn errno_to_signal_outcome(code: i32) -> SignalOutcome {
+    if code == std.os.ESRCH {
+        .AlreadyExited
+    } else if code == std.os.EPERM {
+        .PermissionDenied
+    } else {
+        .Failed(code)
+    }
 }
 
 pub fn posix_send_signal(pid: i32, sig: i32) -> SignalOutcome needs { std.sys.Process } {
@@ -30,15 +43,7 @@ pub fn posix_send_signal(pid: i32, sig: i32) -> SignalOutcome needs { std.sys.Pr
         std.sys.Process.kill(pid.to_u64(), sig)?
         .Sent
     } catch {
-        std.os.Errno { code } => {
-            if code == std.os.ESRCH {
-                .AlreadyExited
-            } else if code == std.os.EPERM {
-                .PermissionDenied
-            } else {
-                .Failed(code)
-            }
-        },
+        std.os.Errno { code } => errno_to_signal_outcome(code),
     }
 }
 
@@ -213,7 +218,9 @@ pub layer Platform.Live: Platform needs {
     std.sys.Poll,
     std.sys.Signals,
     std.sys.Stdio,
+    std.os.Libc,
     MacosProcFfi,
+    LinuxSyscall,
 } {
     let watcher: Option<std.sys.SignalWatcher> = open_signal_watcher()
     defer close_signal_watcher(move watcher)
@@ -243,6 +250,24 @@ pub layer Platform.Live: Platform needs {
             .Linux => linux_get_start_token(pid),
             _ => .Unavailable,
         }
+    }
+
+    fn open_pidfd(pid: i32) -> Result<std.os.Fd, PidfdError> {
+        match std.os.target() {
+            .Linux => linux_open_pidfd(pid),
+            _ => .Err(.Unsupported),
+        }
+    }
+
+    fn send_pidfd_signal(fd: std.os.BorrowedFd, sig: i32) -> SignalOutcome {
+        match std.os.target() {
+            .Linux => linux_send_pidfd_signal(fd, sig),
+            _ => .Failed(std.os.ENOSYS),
+        }
+    }
+
+    fn close_pidfd(move fd: std.os.Fd) {
+        std.sys.Fs.close_quiet(move fd)
     }
 
     fn send_signal(pid: i32, sig: i32) -> SignalOutcome {

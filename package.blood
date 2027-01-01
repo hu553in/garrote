@@ -9,7 +9,7 @@ Package {
         Dep { name: "regex", source: .Blood }
     ]
     ffi: Ffi {
-        symbols: ["garrote_*"]
+        symbols: ["garrote_*", "syscall"]
         links: [
             Link { target: "macos", c_sources: ["c/macos_proc.c"] }
         ]

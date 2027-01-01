@@ -1,5 +1,41 @@
 namespace garrote
 
+priv const SYS_PIDFD_SEND_SIGNAL: i64 = 424
+priv const SYS_PIDFD_OPEN: i64 = 434
+
+pub extern service LinuxSyscall {
+    @target(os: "linux") fn pidfd_open(number: i64, ...pid: i64, flags: i64) -> i64 fails { std.os.Errno } = "syscall";
+    @target(os: "linux") fn pidfd_send_signal(number: i64, ...pidfd: i64, sig: i64, info: i64, flags: i64) -> i64 fails { std.os.Errno } = "syscall";
+}
+
+pub fn errno_to_pidfd_error(code: i32) -> PidfdError {
+    if code == std.os.ENOSYS {
+        .Unsupported
+    } else if code == std.os.ESRCH {
+        .AlreadyExited
+    } else {
+        .Failed(code)
+    }
+}
+
+pub fn linux_open_pidfd(pid: i32) -> Result<std.os.Fd, PidfdError> needs { LinuxSyscall, std.os.Libc } {
+    try {
+        let raw = LinuxSyscall.pidfd_open(SYS_PIDFD_OPEN, pid.to_i64(), 0)?
+        .Ok(std.os.from_raw(raw.to_i32()))
+    } catch {
+        std.os.Errno { code } => .Err(errno_to_pidfd_error(code)),
+    }
+}
+
+pub fn linux_send_pidfd_signal(fd: std.os.BorrowedFd, sig: i32) -> SignalOutcome needs { LinuxSyscall } {
+    try {
+        let _ = LinuxSyscall.pidfd_send_signal(SYS_PIDFD_SEND_SIGNAL, fd.raw_fd().to_i64(), sig.to_i64(), 0, 0)?
+        .Sent
+    } catch {
+        std.os.Errno { code } => errno_to_signal_outcome(code),
+    }
+}
+
 @derive(std.Eq, std.Show)
 priv struct ProcStatParsed {
     pid: i32

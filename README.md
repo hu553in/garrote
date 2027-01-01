@@ -16,7 +16,8 @@ Target a TCP or UDP port, PID, process name, command line, or regex.
   sends `SIGTERM` and waits up to 2.5s. It sends `SIGKILL` only if the process is still running and
   waits up to 1s for exit. If the process ignores `SIGINT`, Garrote starts with `SIGTERM`.
 - **Protect the calling shell.** Even with `--force`, Garrote blocks itself and its ancestors. It
-  checks each process's start time before sending a signal in case the OS reused the PID.
+  checks each process's start time before sending a signal in case the OS reused the PID. On Linux
+  kernels with pidfd support, the signal can reach only the process it checked.
 
 ```bash
 $ garrote :3000
@@ -103,6 +104,7 @@ garrote list --ports                   # list processes listening on TCP ports
 garrote list --ancestors :3000         # show the processes that launched the listener
 garrote --dry-run --json :3000 :8080   # structured v1 JSON plan for scripts and coding agents
 garrote -s HUP pid:12345               # send SIGHUP to a PID (e.g. nginx master) and exit without waiting
+garrote -s CONT :3000                  # resume a stopped process listening on port 3000
 ```
 
 ### Target syntax

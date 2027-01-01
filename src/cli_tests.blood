@@ -234,6 +234,81 @@ test "cli signals OS-aware, attached short forms, and numeric bounds" {
     assert_cli_err(["-s", "32", ":3000"])
     assert_cli_err(["-s", "-1", ":3000"])
     assert_cli_err(["-s", "BOGUS", ":3000"])
+    assert_cli_err(["-s", "SIG", ":3000"])
+    assert_cli_err(["-s", "SIGSIGSTOP", ":3000"])
+}
+
+test "cli STOP, CONT, and TSTP resolve to native host numbers and appear in output, help, errors, and completions" {
+    let (expected_stop, expected_cont, expected_tstp): (i32, i32, i32) = match std.os.target() {
+        .Linux => (19, 18, 20),
+        .MacOs => (17, 19, 18),
+        _ => (std.os.SIGSTOP, std.os.SIGCONT, std.os.SIGTSTP),
+    }
+
+    let cases: Vec<(Vec<str>, i32, str)> = [
+        (["STOP", "stop", "Stop", "SIGSTOP", "sigstop", "SigStop"], expected_stop, "SIGSTOP"),
+        (["CONT", "cont", "Cont", "SIGCONT", "sigcont", "SigCont"], expected_cont, "SIGCONT"),
+        (["TSTP", "tstp", "Tstp", "SIGTSTP", "sigtstp", "SigTstp"], expected_tstp, "SIGTSTP"),
+    ]
+    for (spellings, expected_num, canonical) in cases {
+        assert canonical_signal_name(expected_num) == canonical
+        for spelling in spellings {
+            assert parse_args(["-s", spelling.clone(), ":3000"])? is .Kill(KillOptions { policy: .SingleSignal(num), .. })
+                && num == expected_num
+            assert parse_args(["--signal=$spelling", ":3000"])? is .Kill(KillOptions { policy: .SingleSignal(num), .. })
+                && num == expected_num
+        }
+        assert parse_args(["-s", "$expected_num", ":3000"])? is .Kill(KillOptions { policy: .SingleSignal(num), .. })
+            && num == expected_num
+    }
+
+    if expect_err(["-s", "BOGUS", ":3000"]) is .Some(err) {
+        for name in ["STOP", "CONT", "TSTP"] {
+            assert err.message.contains(name)
+        }
+    } else {
+        assert false
+    }
+
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        assert run_cli(["--help"]) == EXIT_OK
+        let help = std.sys.Stdio.Capture.stdout_text()?
+        for name in ["STOP", "CONT", "TSTP"] {
+            assert help.contains(name)
+        }
+
+        for shell in ["bash", "zsh", "fish"] {
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli(["--completions", shell.clone()]) == EXIT_OK
+            let script = std.sys.Stdio.Capture.stdout_text()?
+            for name in ["STOP", "CONT", "TSTP"] {
+                assert script.contains(name)
+            }
+        }
+
+        let st = FakeState { tty_lines: [.Line("n")] }
+        st.procs.push(mk_proc(901, 1, "web", "node web.js"))
+        FakePlatformControl.set_state(move st)
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["--dry-run", "-s", "cont", "901"]) == EXIT_OK
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("would send SIGCONT to pid 901")
+        assert FakePlatformControl.sent_signals().is_empty()
+
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["-i", "-s", "sigstop", "901"]) == EXIT_OK
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("send SIGSTOP to")
+        assert FakePlatformControl.sent_signals().is_empty()
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["-s", "tstp", "901", "--json"]) == EXIT_OK
+        let rep = decode_kill_stdout()?
+        assert rep.results[0u64].outcome == .SignalSent
+        assert rep.results[0u64].final_signal == .Some("SIGTSTP")
+        assert rep.results[0u64].stages == ["SIGTSTP"]
+        assert FakePlatformControl.sent_signals() == [RecordedSignal { pid: 901, sig: expected_tstp, at_ms: 0u64 }]
+    }
 }
 
 test "cli timeout parsing and bounds" {

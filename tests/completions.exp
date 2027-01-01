@@ -56,13 +56,17 @@ foreach {command setup} {
         {:3000 --dr} {:3000 --dry-run}
         {list --dr} {list --dr}
         {--bleed=--j} {--bleed=--j}
-        {-s T} {-s TERM}
+        {-s TE} {-s TERM}
+        {-s S} {-s STOP}
+        {-s C} {-s CONT}
+        {-s TS} {-s TSTP}
         {-tsQ} {-tsQUIT}
         {-shup --dr} {-shup --dry-run}
         {-s --timeout 50} {-s --timeout 50}
         {-s --signal=H} {-s --signal=H}
         {--completions --he} {--completions --he}
         {--signal=H} {--signal=HUP}
+        {--signal=C} {--signal=CONT}
         {--timeout 50} {--timeout 500ms}
         {--completions z} {--completions zsh}
         {--completions zsh --dr} {--completions zsh --dr}

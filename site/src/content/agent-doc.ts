@@ -29,6 +29,7 @@ Quick commands:
 - Preview kill plan without sending signals: \`garrote --dry-run --json :3000\`
 - Preview a listener and its descendants: \`garrote --tree --dry-run :3000\`
 - Send a reload signal to a PID without waiting: \`garrote -s HUP pid:12345\`
+- Resume a stopped listener on a port: \`garrote -s CONT :3000\`
 
 ## Documentation
 
@@ -130,7 +131,7 @@ After confirmation, Garrote rechecks port ownership using the same protocol and 
 | --- | --- | --- |
 | \`--bleed\` | On | Escalate \`SIGINT\` (1500ms, 37.5%), then \`SIGTERM\` (2500ms, 62.5%), then \`SIGKILL\` with up to a 1000ms exit wait |
 | \`-9\`, \`--force\` | Off | Skip escalation, send \`SIGKILL\` immediately, wait up to 1000ms for exit |
-| \`-s\`, \`--signal <SIG>\` | Unset | Send one signal (\`HUP\`, \`INT\`, \`QUIT\`, \`KILL\`, \`USR1\`, \`USR2\`, \`TERM\`, optional \`SIG\` prefix, or \`1..31\`) and exit without waiting |
+| \`-s\`, \`--signal <SIG>\` | Unset | Send one signal (\`HUP\`, \`INT\`, \`QUIT\`, \`KILL\`, \`USR1\`, \`USR2\`, \`TERM\`, \`STOP\`, \`CONT\`, \`TSTP\`, optional \`SIG\` prefix, or \`1..31\`) and exit without waiting |
 | \`--timeout <DUR>\` | \`4s\` | Escalation budget from \`100ms\` to \`24h\`, such as \`500ms\`, \`10s\`, or \`1m\` |
 | \`--include-connected\` | Off | Also match local TCP \`ESTABLISHED\` and \`CLOSE_WAIT\` sockets on targeted TCP ports. Requires an explicit TCP port target. |
 | \`-t\`, \`--tree\` | Off | Include \`ppid\` descendants recursively (with stage rescans under \`--bleed\` and parent-first \`SIGKILL\`). Selecting numbered rows at a TTY prompt disables further descendant expansion. |

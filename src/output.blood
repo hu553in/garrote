@@ -176,7 +176,7 @@ pub fn print_help() -> bool needs { std.sys.Stdio } {
           --bleed               Escalate SIGINT -> SIGTERM -> SIGKILL (default)
           -9, --force           Send SIGKILL immediately
           -s, --signal <SIG>    Send one signal without waiting (name or 1..31)
-                                HUP, INT, QUIT, KILL, USR1, USR2, TERM
+                                ${named_signal_list(", ")}
           --timeout <DUR>       Bleed budget, 100ms..24h (default: 4s)
                                 Ignored SIGINT skips its wait
           --include-connected   Also match local TCP ESTABLISHED and CLOSE_WAIT

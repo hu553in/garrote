@@ -350,3 +350,70 @@ test "linux_snapshot discards a deferred command line when the owner PID changes
         }
     }
 }
+
+test "a PID fallback is allowed only when the kernel has no pidfd_open" {
+    assert errno_to_pidfd_error(std.os.ENOSYS) == .Unsupported
+    assert errno_to_pidfd_error(std.os.ESRCH) == .AlreadyExited
+    for errno in [std.os.EPERM, std.os.EMFILE, std.os.EINVAL] {
+        assert errno_to_pidfd_error(errno) == .Failed(errno)
+    }
+}
+
+test "live pidfd delivers signal on Linux and reports unsupported elsewhere" {
+    match std.os.target() {
+        .Linux => {
+            provide { std.sys.Host, std.os.Libc, LinuxSyscall } {
+                let cmd = std.sys.command("sleep")
+                cmd.args = ["30"]
+                let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+                    stdin: .Null,
+                    stdout: .Null,
+                    stderr: .Null,
+                    own_group: false,
+                    reset_sigpipe: false,
+                })?
+                let pid = child.pid().to_i32()
+                let fd = match linux_open_pidfd(pid) {
+                    .Ok(fd) => fd,
+                    .Err(_) => {
+                        child.abort()
+                        assert false
+                        return
+                    },
+                }
+                defer std.sys.Fs.close_quiet(move fd)
+
+                let probe = linux_send_pidfd_signal(fd.borrow(), 0)
+                let sent = linux_send_pidfd_signal(fd.borrow(), std.os.SIGTERM)
+                if sent != .Sent {
+                    child.abort()
+                    assert false
+                    return
+                }
+                let exit = child.wait()?
+                assert probe == .Sent
+                assert exit == .Signal { number: std.os.SIGTERM.to_u8() }
+                assert linux_send_pidfd_signal(fd.borrow(), 0) == .AlreadyExited
+                assert linux_send_pidfd_signal(fd.borrow(), std.os.SIGTERM) == .AlreadyExited
+                match linux_open_pidfd(pid) {
+                    .Err(err) => assert err == .AlreadyExited,
+                    .Ok(reopen) => {
+                        std.sys.Fs.close_quiet(move reopen)
+                        assert false
+                    },
+                }
+            }
+        },
+        _ => {
+            provide { std.sys.Host, std.os.Libc, MacosProcFfi, LinuxSyscall, Platform.Live } {
+                match Platform.open_pidfd(Platform.self_pid()) {
+                    .Err(err) => assert err == .Unsupported,
+                    .Ok(fd) => {
+                        Platform.close_pidfd(move fd)
+                        assert false
+                    },
+                }
+            }
+        },
+    }
+}

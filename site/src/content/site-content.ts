@@ -48,7 +48,7 @@ export const BLEED_STEPS = [
     label: 'start_token',
     headline: 'PID-reuse guard.',
     detail:
-      'Before each signal, Garrote checks the start time in /proc/<pid>/stat on Linux or kinfo_proc on macOS. A different timestamp means the PID now belongs to another process.',
+      'Before each signal, Garrote checks the start time in /proc/<pid>/stat on Linux or kinfo_proc on macOS. A different timestamp means the PID now belongs to another process. On Linux kernels with pidfd support, the signal can reach only the process it checked.',
   },
 ] as const;
 
@@ -181,7 +181,7 @@ export const GUARDRAIL_ITEMS: readonly GuardrailItem[] = [
   {
     title: 'PID reuse',
     description:
-      'Garrote records the start time (start_token) at discovery and checks it before every signal. A mismatched timestamp stops the signal.',
+      'Garrote records the start time (start_token) at discovery and checks it before every signal. A mismatched timestamp stops the signal. On Linux kernels with pidfd support, the signal goes through a pidfd, so it can reach only the process that was checked. On macOS and older kernels, a tiny gap remains between the check and the signal.',
     proof: 'start_token changed before first signal  ->  outcome: "exited_before_signal"',
   },
   {

@@ -103,19 +103,44 @@ pub fn ProcessInfo.ignores_sigint(p: ProcessInfo) -> bool {
     (p.sig_ign_mask & SIGINT_IGN_BIT) != 0u64
 }
 
+priv struct NamedSignal {
+    name: str
+    number: i32
+}
+
+priv const NAMED_SIGNALS: [NamedSignal; 10] = [
+    NamedSignal { name: "HUP", number: std.os.SIGHUP },
+    NamedSignal { name: "INT", number: std.os.SIGINT },
+    NamedSignal { name: "QUIT", number: std.os.SIGQUIT },
+    NamedSignal { name: "KILL", number: std.sys.SIGKILL },
+    NamedSignal { name: "USR1", number: std.os.SIGUSR1 },
+    NamedSignal { name: "USR2", number: std.os.SIGUSR2 },
+    NamedSignal { name: "TERM", number: std.os.SIGTERM },
+    NamedSignal { name: "STOP", number: std.os.SIGSTOP },
+    NamedSignal { name: "CONT", number: std.os.SIGCONT },
+    NamedSignal { name: "TSTP", number: std.os.SIGTSTP },
+]
+
+pub fn parse_named_signal(name: view str) -> Option<i32> {
+    for sig in NAMED_SIGNALS {
+        if sig.name == name {
+            return .Some(sig.number)
+        }
+    }
+    .None
+}
+
+pub fn named_signal_list(sep: str) -> str {
+    std.text.join([sig.name.clone() for sig in NAMED_SIGNALS], sep)
+}
+
 pub fn canonical_signal_name(sig_num: i32) -> str {
-    if sig_num == std.sys.SIGKILL {
-        return "SIGKILL"
+    for sig in NAMED_SIGNALS {
+        if sig.number == sig_num {
+            return "SIG${sig.name}"
+        }
     }
-    match std.sys.Signal.from_number(sig_num) {
-        .Some(.Hup) => "SIGHUP",
-        .Some(.Int) => "SIGINT",
-        .Some(.Quit) => "SIGQUIT",
-        .Some(.Term) => "SIGTERM",
-        .Some(.Usr1) => "SIGUSR1",
-        .Some(.Usr2) => "SIGUSR2",
-        .None => "SIG$sig_num",
-    }
+    "SIG$sig_num"
 }
 
 pub fn strip_prefix_view(s: view str, prefix: view str) -> Option<view str> from { s } {
@@ -241,6 +266,13 @@ pub enum SignalOutcome {
     Sent,
     AlreadyExited,
     PermissionDenied,
+    Failed(i32),
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum PidfdError {
+    Unsupported,
+    AlreadyExited,
     Failed(i32),
 }
 

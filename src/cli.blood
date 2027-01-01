@@ -131,16 +131,15 @@ priv fn parse_pid_str(s: view str) -> i32 fails { ParseMsg } {
 }
 
 priv fn parse_signal_str(raw: str) -> i32 fails { ParseMsg } {
+    let allowed = named_signal_list(", ")
     if raw.is_empty() {
-        fail parse_fail("missing signal value: expected INT, TERM, KILL, HUP, QUIT, USR1, USR2, or 1..31")
+        fail parse_fail("missing signal value: expected $allowed, or 1..31")
     }
     if is_ascii_digits(raw) {
         let num = try {
             std.text.parse_u64(raw)?
         } catch {
-            std.Malformed { .. } => fail parse_fail(
-                "invalid signal '$raw': expected INT, TERM, KILL, HUP, QUIT, USR1, USR2, or 1..31",
-            ),
+            std.Malformed { .. } => fail parse_fail("invalid signal '$raw': expected $allowed, or 1..31"),
             std.Overflow {} => fail parse_fail("invalid signal '$raw': expected 1..31"),
         }
         if num < 1u64 || num > 31u64 {
@@ -150,18 +149,7 @@ priv fn parse_signal_str(raw: str) -> i32 fails { ParseMsg } {
     }
     let upper = std.text.ascii_upper_str(raw)
     let stripped: view str = strip_prefix_view(upper, "SIG") ?? upper
-    match stripped {
-        "INT" => std.sys.Signal.number(.Int),
-        "TERM" => std.sys.Signal.number(.Term),
-        "KILL" => std.sys.SIGKILL,
-        "HUP" => std.sys.Signal.number(.Hup),
-        "QUIT" => std.sys.Signal.number(.Quit),
-        "USR1" => std.sys.Signal.number(.Usr1),
-        "USR2" => std.sys.Signal.number(.Usr2),
-        _ => fail parse_fail(
-            "invalid signal '$raw': expected INT, TERM, KILL, HUP, QUIT, USR1, USR2, or 1..31",
-        ),
-    }
+    parse_named_signal(stripped) ?? fail parse_fail("invalid signal '$raw': expected $allowed, or 1..31")
 }
 
 priv fn parse_timeout_u64(raw: view str, digits: view str) -> u64 fails { ParseMsg } {

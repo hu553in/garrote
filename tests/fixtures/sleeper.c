@@ -226,14 +226,16 @@ int main(int argc, char **argv) {
     }
     if (strcmp(mode, "--coop") == 0 && argc == 3) {
         block_signal(SIGINT);
+        block_signal(SIGTERM);
         install_handler(SIGINT, on_sigint);
+        install_handler(SIGTERM, on_sigterm);
         if (write_text_file(argv[2], "ok") != 0) {
             return 1;
         }
-        while (g_got_sigint == 0) {
+        while (g_got_sigint == 0 && g_got_sigterm == 0) {
             wait_for_signal_unblocked();
         }
-        return 0;
+        return g_got_sigint != 0 ? 0 : 1;
     }
     if (strcmp(mode, "--stubborn") == 0 && (argc == 3 || argc == 4)) {
         install_handler(SIGINT, SIG_IGN);

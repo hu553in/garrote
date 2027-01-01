@@ -255,13 +255,29 @@ pub fn safe_send_signal(key: ProcKey, sig: i32) -> SafeSignalResult needs { Plat
     if key.pid < MIN_PID || key.pid == Platform.self_pid() {
         return .BlockedGuardrail
     }
+    let pidfd: Option<std.os.Fd> = match Platform.open_pidfd(key.pid) {
+        .Ok(fd) => .Some(fd),
+        .Err(.Unsupported) => .None,
+        .Err(.AlreadyExited) => return .ExitedBeforeSignal,
+        .Err(.Failed(code)) => return .Failed(code),
+    }
+    defer {
+        if move pidfd is .Some(fd) {
+            Platform.close_pidfd(move fd)
+        }
+    }
     match verify_start_token(key) {
         .Interrupted => return .Interrupted,
         .Exited => return .ExitedBeforeSignal,
         .Unverified => return .MetadataUnavailable,
         .Alive => (),
     }
-    match Platform.send_signal(key.pid, sig) {
+    let outcome = if pidfd is .Some(fd) {
+        Platform.send_pidfd_signal(fd.borrow(), sig)
+    } else {
+        Platform.send_signal(key.pid, sig)
+    }
+    match outcome {
         .Sent => .Sent,
         .AlreadyExited => .ExitedBeforeSignal,
         .PermissionDenied => .PermissionDenied,

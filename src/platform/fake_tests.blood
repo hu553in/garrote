@@ -7,6 +7,20 @@ pub struct RecordedSignal {
     pub at_ms: u64
 }
 
+@derive(Copy, std.Eq, std.Show)
+pub enum FakePidfdMode {
+    Auto,
+    Unsupported,
+    OpenFail(i32),
+    SendFail(i32),
+}
+
+pub struct PidReuseAfterToken {
+    pub pid: i32
+    pub min_snapshots: u64 = 1u64
+    pub replacement: ProcessInfo
+}
+
 @derive(Copy)
 pub enum FakeSignalRule {
     ExitOnSignal { pid: i32, sig: i32, delay_ms: u64 },
@@ -53,6 +67,13 @@ pub struct FakeState {
     pub hidden_in_snapshot: Set<i32> = Set.new()
     pub token_overrides: Vec<(i32, StartTokenLookup)> = []
     pub sent_signals: Vec<RecordedSignal> = []
+    pub pid_signal_calls: Vec<RecordedSignal> = []
+    pub pidfd_mode: FakePidfdMode = .Auto
+    pub reuse_after_token: Vec<PidReuseAfterToken> = []
+    pub snapshot_count: u64 = 0u64
+    pub next_pidfd_id: u32 = 1u32
+    pub open_pidfds: Map<u32, ProcKey> = Map.new()
+    pub opened_pidfd_count: u64 = 0u64
     pub fail_snapshot_at_ms: Option<u64> = .None
 }
 
@@ -132,33 +153,41 @@ priv fn fake_next_interrupt_at(st: FakeState) -> Option<u64> {
     best
 }
 
-priv fn fake_handle_signal(mut st: FakeState, pid: i32, sig: i32) -> SignalOutcome {
-    fake_apply_due_events(mut st)
-    if sig != 0 {
-        if st.clock_step_on_signal_ms > 0u64 {
-            st.now_ms += st.clock_step_on_signal_ms
-        }
-        st.sent_signals.push(RecordedSignal {
-            pid: pid,
-            sig: sig,
-            at_ms: st.now_ms,
-        })
-        if st.interrupt_after_signals is .Some(n) {
-            if st.sent_signals.len() >= n {
-                st.interrupted = true
-            }
+priv fn fake_record_signal_attempt(mut st: FakeState, pid: i32, sig: i32, via_pidfd: bool) {
+    if sig == 0 {
+        return
+    }
+    if st.clock_step_on_signal_ms > 0u64 {
+        st.now_ms += st.clock_step_on_signal_ms
+    }
+    let rec = RecordedSignal {
+        pid: pid,
+        sig: sig,
+        at_ms: st.now_ms,
+    }
+    st.sent_signals.push(rec)
+    if !via_pidfd {
+        st.pid_signal_calls.push(rec)
+    }
+    if st.interrupt_after_signals is .Some(n) {
+        if st.sent_signals.len() >= n {
+            st.interrupted = true
         }
     }
+}
+
+priv fn fake_check_signal_rules(st: FakeState, pid: i32, sig: i32) -> Option<SignalOutcome> {
     for r in st.rules {
         match r {
-            .DenyPermission { pid: rpid } if rpid == pid => return .PermissionDenied,
-            .FailErrno { pid: rpid, code } if rpid == pid && sig != 0 => return .Failed(code),
+            .DenyPermission { pid: rpid } if rpid == pid => return .Some(.PermissionDenied),
+            .FailErrno { pid: rpid, code } if rpid == pid && sig != 0 => return .Some(.Failed(code)),
             _ => (),
         }
     }
-    if !std.slice.any(st.procs.view_of(), { p => p.pid == pid }) {
-        return .AlreadyExited
-    }
+    .None
+}
+
+priv fn fake_deliver_to_target(mut st: FakeState, pid: i32, sig: i32) -> SignalOutcome {
     if sig == 0 {
         return .Sent
     }
@@ -198,11 +227,58 @@ priv fn fake_handle_signal(mut st: FakeState, pid: i32, sig: i32) -> SignalOutco
     .Sent
 }
 
+priv fn fake_handle_signal(mut st: FakeState, pid: i32, sig: i32) -> SignalOutcome {
+    fake_apply_due_events(mut st)
+    fake_record_signal_attempt(mut st, pid, sig, false)
+    if fake_check_signal_rules(st, pid, sig) is .Some(outcome) {
+        return outcome
+    }
+    if !st.procs.any({ p => p.pid == pid }) {
+        return .AlreadyExited
+    }
+    fake_deliver_to_target(mut st, pid, sig)
+}
+
+priv fn fake_handle_pidfd_signal(mut st: FakeState, fd: std.os.BorrowedFd, sig: i32) -> SignalOutcome {
+    fake_apply_due_events(mut st)
+    let .Some(id) = fd.virtual_id() else {
+        return .Failed(std.os.EBADF)
+    }
+    let .Some(bound_key) = st.open_pidfds.lookup(id) else {
+        return .Failed(std.os.EBADF)
+    }
+    if !st.procs.any({ p => p.key() == bound_key }) {
+        return .AlreadyExited
+    }
+    fake_record_signal_attempt(mut st, bound_key.pid, sig, true)
+    if st.pidfd_mode is .SendFail(code) {
+        return .Failed(code)
+    }
+    if fake_check_signal_rules(st, bound_key.pid, sig) is .Some(outcome) {
+        return outcome
+    }
+    fake_deliver_to_target(mut st, bound_key.pid, sig)
+}
+
+priv fn fake_trigger_reuse_after_token(mut st: FakeState, pid: i32) {
+    let due = st.reuse_after_token.find_index({ r => r.pid == pid && st.snapshot_count >= r.min_snapshots })
+    if due is .Some(i) {
+        if (try st.reuse_after_token.remove(i)) is .Ok(entry) {
+            fake_remove_proc(mut st, pid)
+            st.procs.push(entry.replacement)
+        }
+    }
+}
+
 pub shareable service FakePlatformControl {
     fn set_state(move next: FakeState);
     fn sent_signals() -> Vec<RecordedSignal>;
+    fn pid_signal_calls() -> Vec<RecordedSignal>;
+    fn open_pidfd_count() -> u64;
+    fn opened_pidfd_count() -> u64;
     fn current_time_ms() -> u64;
     fn alive_pids() -> Vec<i32>;
+    fn alive_keys() -> Vec<ProcKey>;
 }
 
 pub layer Platform.Fake: Platform, FakePlatformControl {
@@ -216,6 +292,18 @@ pub layer Platform.Fake: Platform, FakePlatformControl {
         state.with { st => st.sent_signals.clone() }
     }
 
+    fn pid_signal_calls() -> Vec<RecordedSignal> {
+        state.with { st => st.pid_signal_calls.clone() }
+    }
+
+    fn open_pidfd_count() -> u64 {
+        state.with { st => st.open_pidfds.len() }
+    }
+
+    fn opened_pidfd_count() -> u64 {
+        state.with { st => st.opened_pidfd_count }
+    }
+
     fn current_time_ms() -> u64 {
         state.with { st => st.now_ms }
     }
@@ -227,9 +315,17 @@ pub layer Platform.Fake: Platform, FakePlatformControl {
         }
     }
 
+    fn alive_keys() -> Vec<ProcKey> {
+        state.with { mut st =>
+            fake_apply_due_events(mut st)
+            [p.key() for p in st.procs]
+        }
+    }
+
     fn snapshot(mode: SnapshotMode, extra_ports: ExtraPorts) -> Snapshot {
         state.with { mut st =>
             fake_apply_due_events(mut st)
+            st.snapshot_count += 1u64
             if st.fail_snapshot_at_ms is .Some(fail_ms) && st.now_ms >= fail_ms {
                 return Snapshot.failed()
             }
@@ -273,17 +369,64 @@ pub layer Platform.Fake: Platform, FakePlatformControl {
             if st.interrupt_on_token_lookup {
                 st.interrupted = true
             }
+            let result: StartTokenLookup = .Exited
+            let has_override = false
             for pair in st.token_overrides {
                 if pair.0 == pid {
-                    return pair.1
+                    result = pair.1
+                    has_override = true
+                    break
                 }
             }
-            for p in st.procs {
-                if p.pid == pid {
-                    return if p.state == .Zombie { .Exited } else { .Token(p.start_token) }
+            if !has_override {
+                for p in st.procs {
+                    if p.pid == pid {
+                        result = if p.state == .Zombie { .Exited } else { .Token(p.start_token) }
+                        break
+                    }
                 }
             }
-            .Exited
+            if result is .Token(_) {
+                fake_trigger_reuse_after_token(mut st, pid)
+            }
+            result
+        }
+    }
+
+    fn open_pidfd(pid: i32) -> Result<std.os.Fd, PidfdError> {
+        state.with { mut st =>
+            fake_apply_due_events(mut st)
+            match st.pidfd_mode {
+                .Unsupported => return .Err(.Unsupported),
+                .Auto if st.os != .Linux => return .Err(.Unsupported),
+                .OpenFail(code) => return .Err(.Failed(code)),
+                _ => (),
+            }
+            let .Some(target) = st.procs.find({ p => p.pid == pid }) else {
+                return .Err(.AlreadyExited)
+            }
+            let id = st.next_pidfd_id
+            st.next_pidfd_id += 1u32
+            let .Some(fd) = std.os.Fd.virtual(id) else {
+                return .Err(.Failed(std.os.EMFILE))
+            }
+            st.open_pidfds.insert(id, target.key())
+            st.opened_pidfd_count += 1u64
+            .Ok(fd)
+        }
+    }
+
+    fn send_pidfd_signal(fd: std.os.BorrowedFd, sig: i32) -> SignalOutcome {
+        state.with { mut st => fake_handle_pidfd_signal(mut st, fd, sig) }
+    }
+
+    fn close_pidfd(move fd: std.os.Fd) {
+        let vid = fd.borrow().virtual_id()
+        let _ = std.os.into_raw(move fd)
+        state.with { mut st =>
+            if vid is .Some(id) {
+                let _ = st.open_pidfds.remove(id)
+            }
         }
     }
 

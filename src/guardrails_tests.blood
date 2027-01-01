@@ -1598,3 +1598,195 @@ test "udp and --include-connected: confirmation recheck guards protocol swaps, L
         assert FakePlatformControl.alive_pids() == [1340, 1341]
     }
 }
+
+priv fn mk_replacement(pid: i32, ppid: i32) -> ProcessInfo {
+    let p = mk_proc(pid, ppid, "replacement", "replacement")
+    p.start_token = 999999u64 + pid.to_u64()
+    p
+}
+
+priv fn assert_immediate_pid_reuse_spared(args: Vec<str>, sig_ign: u64) fails { std.Malformed, std.json.Bad } {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState { os: .Linux }
+        let old = mk_proc(500, 1, "old", "old")
+        old.sig_ign_mask = sig_ign
+        let replacement = mk_replacement(500, 1)
+        let rep_key = replacement.key()
+        st.procs.push(old)
+        st.reuse_after_token.push(PidReuseAfterToken {
+            pid: 500,
+            min_snapshots: 1u64,
+            replacement: replacement,
+        })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(args) == 0u8
+        let rep = decode_kill_stdout()?
+        assert rep.status == .Ok
+        assert rep.results.len() == 1u64
+        assert rep.results[0u64].outcome == .ExitedBeforeSignal
+        assert rep.results[0u64].final_signal == .None
+        assert rep.results[0u64].stages.is_empty()
+        assert FakePlatformControl.pid_signal_calls().is_empty()
+        assert FakePlatformControl.alive_keys() == [rep_key]
+        assert FakePlatformControl.opened_pidfd_count() == 1u64
+        assert FakePlatformControl.open_pidfd_count() == 0u64
+    }
+}
+
+test "pidfd: PID reuse between token check and single signal spares replacement" {
+    assert_immediate_pid_reuse_spared(["-s", "USR1", "500", "--json"], 0u64)?
+    assert_immediate_pid_reuse_spared(["-s", "TERM", "500", "--json"], 0u64)?
+}
+
+test "pidfd: PID reuse between token check and --force spares replacement" {
+    assert_immediate_pid_reuse_spared(["-9", "500", "--json"], 0u64)?
+}
+
+test "pidfd: PID reuse between token check and escalation stage 1 spares replacement" {
+    assert_immediate_pid_reuse_spared(["--timeout", "400ms", "500", "--json"], 0u64)?
+    assert_immediate_pid_reuse_spared(["--timeout", "400ms", "500", "--json"], 2u64)?
+}
+
+test "pidfd: PID reuse between token check and escalation stage 2 spares replacement" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState { os: .Linux }
+        let old_root = mk_proc(500, 1, "old-root", "old-root")
+        let old_child = mk_proc(501, 500, "old-child", "old-child")
+        let rep_root = mk_replacement(500, 1)
+        let rep_root_key = rep_root.key()
+        let rep_child = mk_replacement(501, 1)
+        let rep_child_key = rep_child.key()
+        st.procs.push(old_root)
+        st.procs.push(old_child)
+        st.rules.push(.IgnoreSignal { pid: 500, sig: sig_int() })
+        st.reuse_after_token.push(PidReuseAfterToken {
+            pid: 500,
+            min_snapshots: 2u64,
+            replacement: rep_root,
+        })
+        st.reuse_after_token.push(PidReuseAfterToken {
+            pid: 501,
+            min_snapshots: 2u64,
+            replacement: rep_child,
+        })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "--timeout", "400ms", "500", "--json"]) == 0u8
+        let rep = decode_kill_stdout()?
+        assert rep.status == .Ok
+        assert rep.results.any({ r =>
+            r.pid == 500 && r.outcome == .Killed && r.stages == ["SIGINT"] && r.final_signal == .Some("SIGINT")
+        })
+        assert rep.results.any({ r =>
+            r.pid == 501 && r.outcome == .ExitedBeforeSignal && r.stages.is_empty() && r.final_signal == .None
+        })
+        assert FakePlatformControl.sent_signals() == [RecordedSignal { pid: 500, sig: sig_int(), at_ms: 0u64 }]
+        assert FakePlatformControl.pid_signal_calls().is_empty()
+        let alive = FakePlatformControl.alive_keys()
+        assert alive.len() == 2u64 && alive.contains(rep_root_key) && alive.contains(rep_child_key)
+        assert FakePlatformControl.opened_pidfd_count() == 3u64
+        assert FakePlatformControl.open_pidfd_count() == 0u64
+    }
+}
+
+test "pidfd: PID reuse between token check and escalation stage 3 spares replacement" {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let st = FakeState { os: .Linux }
+        let old_root = mk_proc(500, 1, "old-root", "old-root")
+        let rep_root = mk_replacement(500, 1)
+        let rep_root_key = rep_root.key()
+        let late_child = mk_proc(502, 500, "late-child", "late-child")
+        let rep_child = mk_replacement(502, 1)
+        let rep_child_key = rep_child.key()
+        st.procs.push(old_root)
+        ignore_int_term(mut st, 500)
+        st.events.push(ScheduledEvent { at_ms: 200u64, event: .Spawn(late_child) })
+        st.reuse_after_token.push(PidReuseAfterToken {
+            pid: 500,
+            min_snapshots: 3u64,
+            replacement: rep_root,
+        })
+        st.reuse_after_token.push(PidReuseAfterToken {
+            pid: 502,
+            min_snapshots: 3u64,
+            replacement: rep_child,
+        })
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["--tree", "--timeout", "400ms", "500", "--json"]) == 0u8
+        let rep = decode_kill_stdout()?
+        assert rep.status == .Ok
+        assert rep.results.any({ r =>
+            r.pid == 500 && r.outcome == .Killed && r.stages == ["SIGINT", "SIGTERM"] && r.final_signal == .Some("SIGTERM")
+        })
+        assert rep.results.any({ r =>
+            r.pid == 502 && r.outcome == .ExitedBeforeSignal && r.stages.is_empty() && r.final_signal == .None
+        })
+        assert FakePlatformControl.sent_signals() == [
+            RecordedSignal { pid: 500, sig: sig_int(), at_ms: 0u64 },
+            RecordedSignal { pid: 500, sig: sig_term(), at_ms: 150u64 },
+        ]
+        assert FakePlatformControl.pid_signal_calls().is_empty()
+        let alive = FakePlatformControl.alive_keys()
+        assert alive.len() == 2u64 && alive.contains(rep_root_key) && alive.contains(rep_child_key)
+        assert FakePlatformControl.opened_pidfd_count() == 4u64
+        assert FakePlatformControl.open_pidfd_count() == 0u64
+    }
+}
+
+priv fn assert_not_delivered(
+    move st: FakeState,
+    exit: u8,
+    outcome: KillOutcome,
+    opened: u64,
+    attempts: u64,
+) fails { std.Malformed, std.json.Bad } {
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        let proc = mk_proc(500, 1, "app", "app")
+        let key = proc.key()
+        st.procs.push(proc)
+        FakePlatformControl.set_state(move st)
+
+        assert run_cli(["-9", "500", "--json"]) == exit
+        assert decode_kill_stdout()?.results[0u64].outcome == outcome
+        assert FakePlatformControl.pid_signal_calls().is_empty()
+        assert FakePlatformControl.sent_signals().len() == attempts
+        assert FakePlatformControl.alive_keys() == [key]
+        assert FakePlatformControl.opened_pidfd_count() == opened
+        assert FakePlatformControl.open_pidfd_count() == 0u64
+    }
+}
+
+test "pidfd: unsupported keeps PID path; errors, stale token, and interruption never fall back and close every fd" {
+    let fallback_cases: Vec<(std.os.Os, FakePidfdMode)> = [(.Linux, .Unsupported), (.MacOs, .Auto)]
+    for (os, mode) in fallback_cases {
+        provide { Platform.Fake, std.sys.Stdio.Capture } {
+            let st = FakeState { os: os, pidfd_mode: mode }
+            st.procs.push(mk_proc(500, 1, "app", "app"))
+            FakePlatformControl.set_state(move st)
+
+            assert run_cli(["-s", "TERM", "500", "--json"]) == 0u8
+            let rep = decode_kill_stdout()?
+            assert rep.results[0u64].outcome == .SignalSent
+            assert FakePlatformControl.pid_signal_calls() == [RecordedSignal { pid: 500, sig: sig_term(), at_ms: 0u64 }]
+            assert FakePlatformControl.opened_pidfd_count() == 0u64
+            assert FakePlatformControl.open_pidfd_count() == 0u64
+        }
+    }
+
+    assert_not_delivered(
+        FakeState { os: .Linux, token_overrides: [(500, .Token(999999u64))] }, 0u8, .ExitedBeforeSignal, 1u64, 0u64,
+    )?
+    assert_not_delivered(
+        FakeState { os: .Linux, token_overrides: [(500, .Unavailable)] }, 3u8, .BlockedGuardrail, 1u64, 0u64,
+    )?
+    assert_not_delivered(FakeState { os: .Linux, interrupt_on_token_lookup: true }, 130u8, .Interrupted, 1u64, 0u64)?
+    assert_not_delivered(FakeState { os: .Linux, pidfd_mode: .OpenFail(std.os.EPERM) }, 3u8, .SignalFailed, 0u64, 0u64)?
+    for code in [std.os.ENOSYS, std.os.EINVAL] {
+        assert_not_delivered(FakeState { os: .Linux, pidfd_mode: .SendFail(code) }, 3u8, .SignalFailed, 1u64, 1u64)?
+    }
+    assert_not_delivered(
+        FakeState { os: .Linux, rules: [.DenyPermission { pid: 500 }] }, 3u8, .PermissionDenied, 1u64, 1u64,
+    )?
+}
