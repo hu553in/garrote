@@ -77,16 +77,29 @@ priv fn sanitize_human_text(s: str) -> str {
     out
 }
 
-priv fn truncate_human_text(move s: str, max_len: u64) -> str {
-    if s.len() <= max_len || max_len < 3u64 {
-        return s
+// Zero-width text takes no cells, so a cell limit alone cannot bound the output.
+priv const MAX_TRUNCATED_BYTES: u64 = 4096u64
+
+priv fn truncate_human_text(move s: str, max_cells: u64) -> str {
+    let at: u64 = 0u64
+    let cells: u64 = 0u64
+    let cut: u64 = 0u64
+    while at < s.len() {
+        let cluster = std.text.cluster_at(s, at)
+        at = cluster.end
+        cells += cluster.width
+        if cells > max_cells || at > MAX_TRUNCATED_BYTES {
+            let head: view str = s[..cut]
+            return "${head}..."
+        }
+        if cells + 3u64 <= max_cells {
+            cut = at
+        }
     }
-    let cut = std.text.floor_char_boundary(s, max_len - 3u64)
-    let head: view str = s[..cut]
-    "${head}..."
+    s
 }
 
-priv fn format_display_cmd(name: str, cmdline: str, is_zombie: bool, max_len: Option<u64>) -> str {
+priv fn format_display_cmd(name: str, cmdline: str, is_zombie: bool, max_cells: Option<u64>) -> str {
     let base = if !cmdline.is_empty() {
         sanitize_human_text(cmdline)
     } else if is_zombie {
@@ -94,7 +107,7 @@ priv fn format_display_cmd(name: str, cmdline: str, is_zombie: bool, max_len: Op
     } else {
         sanitize_human_text(name)
     }
-    match max_len {
+    match max_cells {
         .Some(n) => truncate_human_text(move base, n),
         .None => base,
     }

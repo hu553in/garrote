@@ -320,7 +320,7 @@ test "list --ancestors keeps a directly matched parent and breaks a cycle" {
 test "output: human text sanitizes control chars while JSON keeps raw cmdline" {
     let hazards = "\u{2028}\u{2029}\u{061c}\u{202e}\u{2066}"
     let controls = "evil\n2 | 9999 | spoof\r\u{1b}[31mred\u{7f}\u{9b}2J\t$hazards"
-    let nasty_cmd = "$controls демон работает🚀 TAIL_SENTINEL"
+    let nasty_cmd = "$controls демон работает🚀 и ждёт TAIL_SENTINEL"
 
     provide { Platform.Fake, std.sys.Stdio.Capture } {
         let st = FakeState {}
@@ -331,7 +331,7 @@ test "output: human text sanitizes control chars while JSON keeps raw cmdline" {
         let trunc_human = std.sys.Stdio.Capture.stdout_text()?
         let trunc_lines = std.text.split(trunc_human.trim(), "\n")
         assert trunc_lines.len() == 2u64
-        assert trunc_lines[1u64].ends_with("демон работает...")
+        assert trunc_lines[1u64].ends_with("| evil 2 | 9999 | spoof ?[31mred??2J ????? демон работает🚀 и ждёт TAIL...")
         assert !trunc_lines[1u64].contains("TAIL_SENTINEL")
 
         std.sys.Stdio.Capture.clear_stdout()
@@ -339,7 +339,7 @@ test "output: human text sanitizes control chars while JSON keeps raw cmdline" {
         let human = std.sys.Stdio.Capture.stdout_text()?
         let lines = std.text.split(human.trim(), "\n")
         assert lines.len() == 2u64
-        assert lines[1u64].ends_with("| evil 2 | 9999 | spoof ?[31mred??2J ????? демон работает🚀 TAIL_SENTINEL")
+        assert lines[1u64].ends_with("| evil 2 | 9999 | spoof ?[31mred??2J ????? демон работает🚀 и ждёт TAIL_SENTINEL")
         for c in lines[1u64].chars() {
             assert c >= 32u32 && (c < 127u32 || c > 159u32)
         }
@@ -351,6 +351,74 @@ test "output: human text sanitizes control chars while JSON keeps raw cmdline" {
         std.sys.Stdio.Capture.clear_stderr()
         assert run_cli(["pid:0${hazards}bad"]) == 2u8
         assert std.sys.Stdio.Capture.stderr_text()?.contains("invalid pid '0?????bad'")
+    }
+}
+
+test "output: commands are cut by terminal cells at a grapheme boundary" {
+    let dir = "я".repeat(43u64)
+    let x67 = "x".repeat(67u64)
+    let x68 = "x".repeat(68u64)
+    let x69 = "x".repeat(69u64)
+    let accent = "e\u{301}"
+    let cases: Vec<(str, str)> = [
+        ("node ./$dir-api/index.js 15", "node ./$dir-api/index.js 15"),
+        ("node ./$dir-worker/index.js 15", "node ./$dir-worker/index.js 15"),
+        ("${x69}abc", "${x69}abc"),
+        ("${x69}abcd", "${x69}..."),
+        ("界".repeat(36u64), "界".repeat(36u64)),
+        ("${x68}界tail", "${x68}..."),
+        ("x${x68}界ta", "${x69}..."),
+        (accent.repeat(72u64), accent.repeat(72u64)),
+        ("$x68${accent}tail", "$x68$accent..."),
+        ("$x69${accent}abc", "${x69}..."),
+        ("${x67}👩\u{200d}💻tail", "${x67}👩\u{200d}💻..."),
+    ]
+    provide { Platform.Fake, std.sys.Stdio.Capture } {
+        for (cmd, shown) in cases {
+            let st = FakeState { tty_lines: [.Line("n")] }
+            st.procs.push(mk_proc(2960, 1, "app", cmd))
+            FakePlatformControl.set_state(move st)
+
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli(["list", "2960"]) == EXIT_OK
+            assert std.sys.Stdio.Capture.stdout_text()?.ends_with("| $shown\n")
+
+            std.sys.Stdio.Capture.clear_stdout()
+            std.sys.Stdio.Capture.set_tty(true)
+            assert run_cli(["-i", "2960"]) == EXIT_OK
+            assert std.sys.Stdio.Capture.stdout_text()?.contains("| $shown\nReady to stop")
+
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli(["list", "--full", "2960"]) == EXIT_OK
+            assert std.sys.Stdio.Capture.stdout_text()?.ends_with("| $cmd\n")
+
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli(["list", "--json", "2960"]) == EXIT_OK
+            assert decode_list_stdout()?.processes[0u64].cmdline == cmd
+        }
+
+        for invisible in ["\u{200b}", "\u{301}"] {
+            let st = FakeState {}
+            st.procs.push(mk_proc(2962, 1, "app", "node ${invisible.repeat(50000u64)}"))
+            FakePlatformControl.set_state(move st)
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli(["list", "2962"]) == EXIT_OK
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("| node") && out.ends_with("...\n") && out.len() < 5000u64
+        }
+
+        let dry_runs: Vec<(str, str)> = [
+            ("я".repeat(60u64), "я".repeat(60u64)),
+            ("я".repeat(61u64), "${"я".repeat(57u64)}..."),
+        ]
+        for (cmd, shown) in dry_runs {
+            let st = FakeState {}
+            st.procs.push(mk_proc(2961, 1, "app", cmd))
+            FakePlatformControl.set_state(move st)
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run_cli(["--dry-run", "2961"]) == EXIT_OK
+            assert std.sys.Stdio.Capture.stdout_text()? == "would stop pid 2961 (app) $shown\n"
+        }
     }
 }
 
