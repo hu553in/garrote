@@ -52,8 +52,8 @@ installed binary.
 ### Build from source
 
 Install Make, Clang, and the [Blood](https://blood-lang.org) version pinned in
-[package.blood](package.blood). On Linux, use Clang 16 or newer and install `lld` for link-time
-optimization.
+[package.blood](package.blood). On Linux, use Clang 18 or newer on arm64 (16 or newer on x86-64) and
+install `lld` for link-time optimization. On macOS, use Apple Clang 17 or newer.
 
 ```bash
 git clone https://github.com/hu553in/garrote
@@ -199,9 +199,10 @@ that installation.
 Use Bun and Node.js matching `packageManager` and `engines.node` in
 [site/package.json](site/package.json).
 
-On Linux, install Make, Clang 16 or newer, LLD, `ps` (procps or procps-ng), and the tools listed in
-the Homebrew command. ASan and UBSan tests require the matching compiler-rt package
-(`libclang-rt-dev` on Ubuntu). On macOS, install the Command Line Tools and run:
+On Linux, install Make, Clang (18 or newer on arm64, 16 or newer on x86-64), LLD, `ps` (procps or
+procps-ng), and the tools listed in the Homebrew command. ASan and UBSan tests require the matching
+compiler-rt package (`libclang-rt-dev` on Ubuntu). On macOS, install the Command Line Tools (Apple
+Clang 17 or newer) and run:
 
 ```bash
 brew install clang-format cppcheck shfmt shellcheck lefthook actionlint cocogitto
