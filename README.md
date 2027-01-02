@@ -74,7 +74,7 @@ To build the static Linux release binary, install `musl-dev` and `gcc` on Ubuntu
 Homebrew installs completions for Bash, Zsh, and Fish. If you installed Garrote another way,
 generate the script for your shell.
 
-```sh
+```bash
 # Bash
 garrote --completions bash > ~/.garrote.bash
 
@@ -172,13 +172,10 @@ its resources in [llms.txt](https://garrote.hu553in.dev/llms.txt).
 the machine, tool versions, run counts, and timing statistics. To measure your own build, run
 `make bench` with `hyperfine` and `lsof` installed.
 
-On Linux, run `bun bench/ports.ts ./before ./after` to compare two Garrote builds on one TCP
-listener. It checks the owner and alternates the builds for 16 pairs per workload. It runs first
-under normal load, then with 64 extra sleeping processes, then with 128 unrelated TCP connections
-after the sleepers exit. JSON on stdout includes the binary hashes, host details, paired timings,
-medians, and ranges. This command leaves the published results unchanged.
+On Linux, run `bun bench/ports.ts ./before ./after` to compare two builds on one TCP listener under
+three process and connection loads. It prints JSON and leaves the published results unchanged.
 
-## Why Blood?
+## Implementation
 
 Blood's `service Platform` lets the tests supply a clock, process table, and terminal. They can
 simulate a PID changing hands between signals or a worker spawning during shutdown without starting
@@ -199,26 +196,26 @@ that installation.
 Use Bun and Node.js matching `packageManager` and `engines.node` in
 [site/package.json](site/package.json).
 
-On Linux, install Make, Clang (18 or newer on arm64, 16 or newer on x86-64), LLD, `ps` (procps or
-procps-ng), and the tools listed in the Homebrew command. ASan and UBSan tests require the matching
-compiler-rt package (`libclang-rt-dev` on Ubuntu). On macOS, install the Command Line Tools (Apple
-Clang 17 or newer) and run:
+Platform prerequisites:
 
-```bash
-brew install clang-format cppcheck shfmt shellcheck lefthook actionlint cocogitto
-```
+- **macOS:** Command Line Tools (Apple Clang 17 or newer), `clang-tidy` (for example
+  `uv tool install clang-tidy`), and
+  `brew install clang-format cppcheck shfmt shellcheck lefthook actionlint`.
+- **Linux:** Make, Clang (18 or newer on arm64, 16 or newer on x86-64), `clang-format`,
+  `clang-tidy`, `cppcheck`, LLD, `ps` (`procps`/`procps-ng`), `shfmt`, `shellcheck`, `lefthook`,
+  `actionlint`, and compiler-rt (`libclang-rt-dev` on Ubuntu) for ASan and UBSan tests.
 
 On either platform:
 
 ```bash
 make install-deps
-lefthook install
 make check
 ```
 
-- Run `make check-fix` to apply formatting and lint fixes before the full check.
-- Run `make check-static` or `make check-static-fix` for static checks without tests, site builds,
-  or vulnerability audits.
+Run `make check-static` to skip tests, site builds, and vulnerability audits. Append `-fix` to
+either target to apply fixes first. For optional Git hooks, install Cocogitto (`cog`) and run
+`lefthook install`.
+
 - Run `bun --cwd site dev` to preview the site locally on port `4321`.
 - With Docker, VHS, and FFmpeg installed, run `make demo` to regenerate
   [the terminal GIF](assets/demo.gif). It starts the Docker containers required by
@@ -241,13 +238,11 @@ make release-patch
 # or make release-minor / make release-major
 ```
 
-`release-it` bumps the version across `package.blood`, `src/model.blood`, `site/package.json`, and
-`site/src/data/meta.json`, commits `chore(release): vX.Y.Z`, and pushes the annotated tag. Pushing a
-`v*.*.*` tag triggers [CI](.github/workflows/ci.yml) to build and test macOS arm64, Linux x86-64,
-and Linux arm64 binaries, then publish a GitHub Release with Conventional Commits notes and
-`SHA256SUMS.txt`. For the latest release, CI also opens a formula bump PR in
-[`hu553in/homebrew-tap`](https://github.com/hu553in/homebrew-tap), which requires a
-`HOMEBREW_TAP_TOKEN` secret with **Contents** and **Pull requests** write access on that repo.
+The tag triggers [CI](.github/workflows/ci.yml), which builds and tests macOS arm64, Linux x86-64,
+and Linux arm64 binaries and publishes a GitHub Release with release notes and `SHA256SUMS.txt`. For
+the latest release, CI also opens a formula bump PR in
+[`hu553in/homebrew-tap`](https://github.com/hu553in/homebrew-tap). This needs a `HOMEBREW_TAP_TOKEN`
+secret with **Contents** and **Pull requests** write access on that repo.
 
 ## Deployment
 

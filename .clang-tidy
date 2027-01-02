@@ -1,0 +1,11 @@
+# Check the macOS process shim and the C test fixture using host POSIX headers.
+# Feature-test macros (_POSIX_C_SOURCE, _DARWIN_C_SOURCE, _DEFAULT_SOURCE) are defined by POSIX/OS headers.
+# Blood FFI (handle, idx) entry points and C positional helpers take adjacent integer or string parameters.
+# glibc has no Annex K functions.
+Checks: >-
+  -*, clang-analyzer-*, bugprone-*, performance-*, portability-*,
+  -bugprone-easily-swappable-parameters,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling
+WarningsAsErrors: '*'
+CheckOptions:
+  'bugprone-reserved-identifier.AllowedIdentifiers': '^_(POSIX_C|DARWIN_C|DEFAULT)_SOURCE$'

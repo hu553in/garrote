@@ -2,22 +2,20 @@
 
 SHELL := /bin/bash -euo pipefail
 
-BLOOD ?= $(shell command -v blood 2>/dev/null || printf '%s' "$$HOME/.blood/bin/blood")
-C_COMPILER ?= clang
-CLANG_FORMAT ?= clang-format
-CPPCHECK ?= cppcheck
+BLOOD ?= blood
 RELEASE_IT := bunx --minimum-release-age 3d release-it
-SHELL_FILES := install.sh assets/demo.sh scripts/musl-clang
-C_FORMAT_FILES := c/macos_proc.c tests/fixtures/sleeper.c
-C_CHECK_FILES := tests/fixtures/sleeper.c
 C_FLAGS := -std=c11 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wdouble-promotion -Wformat=2 -Wundef \
 	-Wstrict-prototypes -Wold-style-definition -Wnull-dereference -Wcast-qual -Wwrite-strings \
 	-Wimplicit-fallthrough -Wvla -Werror
 C_ANALYZE_FLAGS := -Xanalyzer -analyzer-werror -Xanalyzer -analyzer-output=text \
 	-Xanalyzer -analyzer-checker=core,unix,deadcode,security,nullability,optin.portability.UnixAPI,optin.core.EnumCastOutOfRange \
 	-Xanalyzer -analyzer-disable-checker=security.insecureAPI.DeprecatedOrUnsafeBufferHandling
-ifeq ($(shell uname -s),Darwin)
-C_CHECK_FILES += c/macos_proc.c
+
+SHELL_FILES := git grep -z --untracked -Il '' -- '*.sh' '*.bash' scripts/musl-clang ':!site/src/data/install.sh'
+C_FILES := git grep -z --untracked -Il '' -- '*.c' '*.h'
+C_SOURCES := git grep -z --untracked -Il '' -- '*.c'
+ifneq ($(shell uname -s),Darwin)
+C_SOURCES += ':!c/macos_proc.c'
 endif
 
 .PHONY: install-blood-deps
@@ -30,14 +28,10 @@ install-site-deps:
 
 .PHONY: require-site-deps
 require-site-deps:
-	@test -d site/node_modules/@types/bun || { echo "error: missing site/node_modules/@types/bun — run 'make install-site-deps' first" >&2; exit 1; }
+	@test -d site/node_modules/@types/bun || { echo "error: missing site/node_modules/@types/bun. Run 'make install-site-deps' first" >&2; exit 1; }
 
 .PHONY: install-deps
 install-deps: install-blood-deps install-site-deps
-
-.PHONY: sync
-sync:
-	bun --cwd site sync
 
 .PHONY: lint
 lint: require-site-deps
@@ -45,18 +39,18 @@ lint: require-site-deps
 	bun lint --no-script --max-warnings 0 scripts tests bench
 	bun --cwd site sync:check
 	bun --cwd site lint
-	$(CLANG_FORMAT) --dry-run --Werror $(C_FORMAT_FILES)
-	shfmt -d $(SHELL_FILES)
-	shellcheck $(SHELL_FILES)
+	$(C_FILES) | xargs -0 -r clang-format --dry-run --Werror --
+	$(SHELL_FILES) | xargs -0 -r shfmt -d --
+	$(SHELL_FILES) | xargs -0 -r shellcheck --
 
 .PHONY: lint-fix
 lint-fix: require-site-deps
 	bun lint --no-script --max-warnings 0 --fix scripts tests bench
 	bun fmt
 	bun --cwd site lint:fix
-	$(CLANG_FORMAT) -i $(C_FORMAT_FILES)
-	shfmt -w $(SHELL_FILES)
-	$(MAKE) sync
+	$(C_FILES) | xargs -0 -r clang-format -i --
+	$(SHELL_FILES) | xargs -0 -r shfmt -w --
+	bun --cwd site sync
 
 .PHONY: check-blood
 check-blood:
@@ -75,13 +69,16 @@ check-blood:
 
 .PHONY: check-c
 check-c:
-	$(C_COMPILER) $(C_FLAGS) -fsyntax-only $(C_CHECK_FILES)
-	@tmpdir="$$(mktemp -d "$${TMPDIR:-/tmp}/garrote-analyze.XXXXXX")"; \
-	trap 'rm -rf "$$tmpdir"' EXIT; \
-	for f in $(C_CHECK_FILES); do \
-		$(C_COMPILER) --analyze $(C_ANALYZE_FLAGS) $(C_FLAGS) -o "$$tmpdir/$$(basename "$$f").plist" "$$f"; \
-	done
-	$(CPPCHECK) --enable=warning,style,performance,portability --check-level=exhaustive --error-exitcode=1 --std=c11 $(C_CHECK_FILES)
+	@tidy_flags=($(C_FLAGS) -resource-dir "$$(clang -print-resource-dir)"); \
+	if [ "$$(uname -s)" = Darwin ]; then \
+		tidy_flags+=(-isysroot "$$(xcrun --show-sdk-path)"); \
+	fi; \
+	$(C_SOURCES) | while IFS= read -r -d '' file; do \
+		clang $(C_FLAGS) -fsyntax-only "./$$file"; \
+		clang --analyze $(C_ANALYZE_FLAGS) $(C_FLAGS) -o - "./$$file"; \
+		clang-tidy "./$$file" -- "$${tidy_flags[@]}"; \
+	done; \
+	$(C_SOURCES) | xargs -0 -r cppcheck --enable=warning,style,performance,portability --check-level=exhaustive --error-exitcode=1 --std=c11
 
 .PHONY: check-scripts
 check-scripts: require-site-deps
@@ -117,7 +114,7 @@ test-blood:
 	"$(BLOOD)" test --ubsan
 
 .PHONY: test-site
-test-site:
+test-site: require-site-deps
 	bun --cwd site run test --coverage
 
 .PHONY: test
@@ -125,7 +122,7 @@ test: test-blood test-site
 
 BLOOD_BUILD_FLAGS := --release --opt=z --lto=full
 ifeq ($(MUSL),1)
-BLOOD_BUILD_ENV := GARROTE_MUSL_CC="$(or $(BLOOD_CC),$(C_COMPILER))" BLOOD_CC="$(CURDIR)/scripts/musl-clang"
+BLOOD_BUILD_ENV := GARROTE_MUSL_CC="$(or $(BLOOD_CC),clang)" BLOOD_CC="$(CURDIR)/scripts/musl-clang"
 BLOOD_BUILD_FLAGS += --target $(shell uname -m)-unknown-linux-musl
 endif
 
@@ -134,7 +131,7 @@ build-blood:
 	BLOOD_CPU=generic $(BLOOD_BUILD_ENV) "$(BLOOD)" build garrote.main $(BLOOD_BUILD_FLAGS) -o ./garrote
 
 .PHONY: build-site
-build-site:
+build-site: require-site-deps
 	bun --cwd site run build
 
 .PHONY: build
@@ -144,7 +141,7 @@ build: build-blood build-site
 test-e2e: build-blood
 	@tmpdir="$$(mktemp -d "$${TMPDIR:-/tmp}/garrote-e2e-san.XXXXXX")"; \
 	trap 'rm -rf "$$tmpdir"' EXIT; \
-	$(C_COMPILER) -O0 tests/fixtures/sleeper.c -o "$$tmpdir/sleeper"; \
+	clang -O0 tests/fixtures/sleeper.c -o "$$tmpdir/sleeper"; \
 	export GARROTE_SLEEPER_BIN="$$tmpdir/sleeper"; \
 	GARROTE_BIN=./garrote bun test ./tests/e2e.ts; \
 	for san in asan ubsan; do \
@@ -170,7 +167,7 @@ demo:
 
 .PHONY: clean
 clean:
-	rm -rf ./garrote site/.cloudflare/output
+	rm -rf ./garrote site/.cloudflare site/.tanstack site/public/tailwind-license.txt
 
 .PHONY: release-patch
 release-patch:

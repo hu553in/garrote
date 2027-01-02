@@ -9,10 +9,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   pull-request:
     if: github.event_name == 'pull_request'
-    concurrency: ${{ github.workflow }}-${{ github.ref }}
     runs-on: ubuntu-latest
     continue-on-error: true
     permissions:

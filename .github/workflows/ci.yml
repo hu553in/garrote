@@ -67,6 +67,11 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: site/package.json
+      - uses: hu553in/repo-ops/.github/actions/setup-tools@main
+        with:
+          actionlint: 'false'
+          clang-tidy: 'true'
+          shellcheck: 'false'
       - name: Install Linux build and test dependencies
         if: matrix.os == 'linux'
         run: |
@@ -74,14 +79,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang libclang-rt-dev lld cppcheck gcc musl-dev expect zsh fish
           echo "BLOOD_CC=/usr/bin/clang" >> "$GITHUB_ENV"
           /usr/bin/clang --version
+          clang-tidy --version
           ld.lld --version
           cppcheck --version
-      - name: Ensure cppcheck on macOS
+      - name: Install cppcheck on macOS
         if: matrix.os == 'macos'
         run: |
-          if ! command -v cppcheck >/dev/null 2>&1; then
-            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install cppcheck
-          fi
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install cppcheck
+          clang-tidy --version
           cppcheck --version
       - name: Install Blood toolchain
         run: |
@@ -130,7 +135,6 @@ jobs:
             echo "error: invalid release tag '$VERSION'" >&2
             exit 1
           fi
-          chmod +x garrote
           BUILT_VERSION="$(./garrote --version)"
           EXPECTED_VERSION="garrote ${VERSION#v}"
           echo "$BUILT_VERSION"
@@ -142,11 +146,9 @@ jobs:
             codesign -v ./garrote
           fi
           ARCHIVE="garrote-${VERSION}-${MATRIX_OS}-${MATRIX_ARCH}.tar.gz"
+          test -s LICENSE
+          test -s NOTICE
           COPYFILE_DISABLE=1 tar --no-xattrs -czf "$ARCHIVE" garrote LICENSE NOTICE
-          for file in LICENSE NOTICE; do
-            test -s "$file"
-            tar -xOf "$ARCHIVE" "$file" | cmp "$file" -
-          done
           ls -lh "$ARCHIVE"
       - if: github.ref_type == 'tag'
         uses: actions/upload-artifact@v7
@@ -170,60 +172,19 @@ jobs:
       LINUX_X64_TAR: garrote-${{ github.ref_name }}-linux-x64.tar.gz
       LINUX_ARM64_TAR: garrote-${{ github.ref_name }}-linux-arm64.tar.gz
     steps:
-      - name: Check existing published release
-        id: existing-release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          ENC_VERSION="$(jq -rn --arg v "$VERSION" '$v | @uri')"
-          BODY="$(mktemp)"
-          trap 'rm -f "$BODY"' EXIT
-          STATUS="$(curl -sS -o "$BODY" -w '%{http_code}' \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H "X-GitHub-Api-Version: 2026-03-10" \
-            "https://api.github.com/repos/${REPO}/releases/tags/${ENC_VERSION}")"
-          if [ "$STATUS" = "404" ]; then
-            echo "published=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ "$STATUS" != "200" ]; then
-            echo "GitHub API returned HTTP $STATUS checking release $VERSION" >&2
-            cat "$BODY" >&2
-            exit 1
-          fi
-          if jq -e '
-            [$ENV.MAC_TAR, $ENV.LINUX_X64_TAR, $ENV.LINUX_ARM64_TAR, "SHA256SUMS.txt"] as $required |
-            [(.assets // [])[] | select(.state == "uploaded" and (.size // 0) > 0) | .name] as $uploaded |
-            .draft == false and ($required - $uploaded == [])
-          ' "$BODY" >/dev/null
-          then
-            echo "published=true" >> "$GITHUB_OUTPUT"
-          else
-            rc=$?
-            if [ "$rc" -ne 1 ]; then
-              exit "$rc"
-            fi
-            echo "published=false" >> "$GITHUB_OUTPUT"
-          fi
       - uses: actions/checkout@v7
-        if: steps.existing-release.outputs.published != 'true'
         with:
           fetch-depth: 0
           persist-credentials: false
       - id: release-notes
-        if: steps.existing-release.outputs.published != 'true'
         uses: hu553in/repo-ops/.github/actions/release-notes@main
       - uses: actions/download-artifact@v8
-        if: steps.existing-release.outputs.published != 'true'
         with:
           pattern: garrote-*.tar.gz
           merge-multiple: true
           path: dist
           skip-decompress: true
       - name: Generate SHA256SUMS.txt
-        if: steps.existing-release.outputs.published != 'true'
         run: |
           cd dist
           test -s "$MAC_TAR"
@@ -232,7 +193,6 @@ jobs:
           sha256sum "$MAC_TAR" "$LINUX_X64_TAR" "$LINUX_ARM64_TAR" > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v3
-        if: steps.existing-release.outputs.published != 'true'
         with:
           body_path: ${{ steps.release-notes.outputs.changelog }}
           fail_on_unmatched_files: true

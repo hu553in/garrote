@@ -67,6 +67,7 @@ static int write_text_file(const char *path, const char *text) {
 }
 
 static void exec_self(const char *self_path, char *const argv[]) {
+    // NOLINTNEXTLINE(clang-analyzer-optin.taint.GenericTaint) -- test fixture re-execs argv.
     execv(self_path, argv);
     _exit(127);
 }
@@ -221,6 +222,7 @@ int main(int argc, char **argv) {
             }
             close(fds[1]);
         }
+        // NOLINTNEXTLINE(clang-analyzer-optin.taint.GenericTaint) -- test fixture runs argv.
         execv(argv[2], &argv[2]);
         _exit(127);
     }

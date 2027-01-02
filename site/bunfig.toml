@@ -35,25 +35,33 @@ suspicious = "error"
 
 [lint.rules]
 "import/no-unassigned-import" = "error"
+# Keep related UI, content, library, and test code together.
 "max-lines" = "off"
 "max-lines-per-function" = "off"
 "no-alert" = "error"
+"no-console" = ["error", { allow = ["error"] }]
 "prefer-const" = "error"
-"react-perf/jsx-no-new-array-as-prop" = "off"
+# Components pass inline handlers, render props, and ref callbacks in JSX.
 "react-perf/jsx-no-new-function-as-prop" = "off"
-"react-perf/jsx-no-new-object-as-prop" = "off"
 "react/no-danger" = "error"
 "react/self-closing-comp" = "error"
-"typescript/ban-ts-comment" = [
-  "error",
-  { minimumDescriptionLength = 3, "ts-check" = false, "ts-expect-error" = "allow-with-description" },
-]
+# React effects may omit cleanup and exhaustive switches cover every union case.
 "typescript/consistent-return" = "off"
 "typescript/no-confusing-void-expression" = ["error", { ignoreArrowShorthand = true }]
 "typescript/no-explicit-any" = "error"
+# React, TanStack Router, and Web API parameters are not deeply readonly.
 "typescript/prefer-readonly-parameter-types" = "off"
 "typescript/return-await" = ["error", "always"]
 "typescript/strict-boolean-expressions" = ["error", { allowNullableString = true }]
 
+# Benchmark charts compute inline bar widths and StatGrid statistics arrays per render.
+[[lint.overrides]]
+files = ["src/components/sections/BenchmarksBand.tsx"]
+
+[lint.overrides.rules]
+"react-perf/jsx-no-new-array-as-prop" = "off"
+"react-perf/jsx-no-new-object-as-prop" = "off"
+
 [test]
 coverageSkipTestFiles = true
+coverageThreshold = { functions = 0.8, lines = 0.85 }

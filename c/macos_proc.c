@@ -294,7 +294,7 @@ static int read_optional_cmdline(const struct kinfo_proc *kp, uid_t self_euid, s
     if (exec_len >= payload_len) {
         return 1;
     }
-    size_t ptr_size = (kp->kp_proc.p_flag & P_LP64) != 0 ? 8u : 4u;
+    size_t ptr_size = ((unsigned int)kp->kp_proc.p_flag & (unsigned int)P_LP64) != 0u ? 8u : 4u;
     size_t argv0_off = (exec_len + 1u + (ptr_size - 1u)) & ~(ptr_size - 1u);
     if (argv0_off > payload_len) {
         return 1;
@@ -593,6 +593,7 @@ uint64_t garrote_macos_ports_for_pids(const int32_t *pids, size_t count, const u
 }
 
 static MacSnapshot *snapshot_from_handle(uint64_t handle) {
+    // NOLINTNEXTLINE(performance-no-int-to-ptr) -- Blood FFI passes opaque pointers as uint64_t.
     return (MacSnapshot *)(uintptr_t)handle;
 }
 

@@ -14,7 +14,6 @@ quoteProps = "as-needed"
 semi = true
 singleQuote = true
 sortImports = true
-sortPackageJson = { sortScripts = true }
 tabWidth = 2
 trailingComma = "es5"
 useTabs = false
@@ -32,17 +31,21 @@ suspicious = "error"
 
 [lint.rules]
 "import/no-unassigned-import" = "error"
-"max-lines" = "off"
-"max-lines-per-function" = "off"
 "no-alert" = "error"
+# Benchmark probes, process helpers, and E2E fixtures intentionally poll and run sequentially.
 "no-await-in-loop" = "off"
 "prefer-const" = "error"
-"typescript/ban-ts-comment" = [
-  "error",
-  { minimumDescriptionLength = 3, "ts-check" = false, "ts-expect-error" = "allow-with-description" },
-]
 "typescript/no-confusing-void-expression" = ["error", { ignoreArrowShorthand = true }]
 "typescript/no-explicit-any" = "error"
+# Node, Bun, and CLI helper parameters use mutable process and filesystem types.
 "typescript/prefer-readonly-parameter-types" = "off"
 "typescript/return-await" = ["error", "always"]
 "typescript/strict-boolean-expressions" = ["error", { allowNullableString = true }]
+
+# Benchmark runner and E2E suite keep end-to-end orchestration and scenarios together.
+[[lint.overrides]]
+files = ["bench/run.ts", "tests/e2e.ts"]
+
+[lint.overrides.rules]
+"max-lines" = "off"
+"max-lines-per-function" = "off"

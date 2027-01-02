@@ -61,13 +61,13 @@ function renderIndexMarkdown(): string {
 
 ### Homebrew
 
-\`\`\`sh
+\`\`\`bash
 ${HOMEBREW_INSTALL_COMMAND}
 \`\`\`
 
 ### Shell installer
 
-\`\`\`sh
+\`\`\`bash
 ${SHELL_INSTALL_COMMAND}
 \`\`\`
 
@@ -77,7 +77,7 @@ The installer checks the archive checksum and runs \`garrote --version\` before 
 
 Install Make, Clang, and Blood \`v${SITE_META.toolchain}\`. On Linux, use Clang 18 or newer on arm64 (16 or newer on x86-64) and install \`lld\` for link-time optimization. On macOS, use Apple Clang 17 or newer.
 
-\`\`\`sh
+\`\`\`bash
 git clone ${SITE_META.repoUrl}
 cd garrote
 blood pkg fetch
